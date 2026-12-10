@@ -15,7 +15,7 @@ RUN npm run build
 FROM python:3.12.11-slim AS backend-base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app/backend
 WORKDIR /app
-COPY pyproject.toml requirements.lock ./
+COPY pyproject.toml requirements.lock LICENSE ./
 RUN pip install --no-cache-dir -r requirements.lock
 COPY backend/ backend/
 RUN pip install --no-cache-dir --no-deps .

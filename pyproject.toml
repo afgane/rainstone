@@ -6,6 +6,8 @@ build-backend = "hatchling.build"
 name = "rainstone"
 version = "2.0.0b2"
 description = "Galaxy compute cost reporting"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
   "alembic==1.16.5",
