@@ -23,6 +23,7 @@ import hashlib
 import json
 import urllib.request
 import uuid
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -33,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from rainstone.ingestion import price_id
 from rainstone.models import CatalogVersion, PriceVersion
+from rainstone.prices import is_new_price
 
 SCHEMA_VERSION = 3
 REQUIRED_FIELDS = {"schema_version", "catalog_id", "observed_at", "currency", "rates", "source_urls"}
@@ -223,6 +225,12 @@ def validate(
         if absent:
             raise CatalogError(f"rate is missing fields: {', '.join(sorted(absent))}")
         hourly_rate = _positive_decimal(rate["hourly_rate"], f"rate for {rate['machine_type']}")
+        try:
+            effective_from = _effective_from(rate)
+        except (TypeError, ValueError, AttributeError) as error:
+            raise CatalogError(f"rate for {rate['machine_type']} has an invalid effective_from") from error
+        if effective_from is not None and effective_from.tzinfo is None:
+            raise CatalogError(f"rate for {rate['machine_type']} has an effective_from without a time zone")
         accelerator_type, accelerator_count = _rate_accelerators(rate)
         if schema_version >= 3:
             _check_components(rate, hourly_rate, skus)
@@ -354,8 +362,37 @@ def active_catalog(session: Session) -> CatalogVersion | None:
     )
 
 
+def _effective_from(rate: dict) -> datetime | None:
+    value = rate.get("effective_from")
+    return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+
+
+def _price_provenance(catalog: ValidatedCatalog, rate: dict) -> dict:
+    """What a stored price was built from, self-contained once its catalog is gone."""
+    if "components" not in rate:
+        return {**catalog.provenance, **rate.get("provenance", {})}
+    components = []
+    for component in rate["components"]:
+        sku = catalog.skus[component["sku_id"]]
+        components.append({
+            "role": component["role"],
+            "sku_id": component["sku_id"],
+            "description": sku.get("description"),
+            "unit_rate": str(sku["unit_rate"]),
+            "usage_unit": sku.get("usage_unit"),
+            "effective_time": sku.get("effective_time"),
+            "quantity": str(component["quantity"]),
+        })
+    return {**catalog.provenance, "components": components}
+
+
 def import_catalog(session: Session, catalog: ValidatedCatalog) -> dict:
-    """Import prices, then activate the version in the same transaction."""
+    """Store the catalog's new prices, then activate it in the same transaction.
+
+    Only prices that change what applies at some time are stored, by the rule
+    in `rainstone.prices`: daily catalogs mostly repeat earlier prices, and a
+    repeated price adds nothing but rows.
+    """
     existing = session.scalar(
         select(CatalogVersion).where(CatalogVersion.catalog_id == catalog.catalog_id)
     )
@@ -364,33 +401,61 @@ def import_catalog(session: Session, catalog: ValidatedCatalog) -> dict:
             f"catalog {catalog.catalog_id} already exists with different content; "
             "published versions are immutable"
         )
-    now = datetime.now(UTC)
+    summary = {
+        "catalog_id": catalog.catalog_id,
+        "rates": len(catalog.rates),
+        "digest": catalog.digest,
+        "source": catalog.source[:500],
+        "replaced": existing is not None,
+    }
+    if (
+        existing is not None and existing.active and existing.source == summary["source"]
+        and existing.signature_verified == catalog.signature_verified
+    ):
+        # Most feed refreshes return the catalog already in use. The same
+        # catalog from another source (the bundled copy, then the feed) still
+        # updates where it came from, which names its published URL.
+        return {**summary, "stored": 0, "unchanged": True}
+    known: dict[tuple, list[PriceVersion]] = defaultdict(list)
+    for price in session.scalars(select(PriceVersion)):
+        known[_configuration(price)].append(price)
+    stored = 0
     for rate in catalog.rates:
         accelerator_type, accelerator_count = rate_accelerators(rate)
+        configuration = (
+            rate["provider"], rate["machine_type"], rate["region"], rate["purchase_model"],
+            accelerator_type, accelerator_count,
+        )
         identifier = price_id(
             catalog.catalog_id, rate["machine_type"], rate["region"], rate["purchase_model"],
             accelerator_type, accelerator_count,
         )
-        price = session.get(PriceVersion, identifier)
-        if price is None:
-            price = PriceVersion(id=identifier)
-            session.add(price)
-        price.catalog_id = catalog.catalog_id
-        price.machine_type = rate["machine_type"]
-        price.accelerator_type = accelerator_type
-        price.accelerator_count = accelerator_count
-        price.provider = rate["provider"]
-        price.region = rate["region"]
-        price.purchase_model = rate["purchase_model"]
-        price.currency = catalog.currency
-        price.hourly_rate = Decimal(str(rate["hourly_rate"]))
-        price.observed_at = catalog.observed_at
-        price.effective_from = (
-            datetime.fromisoformat(rate["effective_from"].replace("Z", "+00:00"))
-            if rate.get("effective_from")
-            else None
+        prices = known[configuration]
+        hourly_rate = Decimal(str(rate["hourly_rate"]))
+        effective_from = _effective_from(rate)
+        if any(price.id == identifier for price in prices) or not is_new_price(
+            prices, hourly_rate, effective_from
+        ):
+            continue
+        price = PriceVersion(
+            id=identifier,
+            catalog_id=catalog.catalog_id,
+            machine_type=rate["machine_type"],
+            accelerator_type=accelerator_type,
+            accelerator_count=accelerator_count,
+            provider=rate["provider"],
+            region=rate["region"],
+            purchase_model=rate["purchase_model"],
+            currency=catalog.currency,
+            hourly_rate=hourly_rate,
+            observed_at=catalog.observed_at,
+            effective_from=effective_from,
+            provenance=_price_provenance(catalog, rate),
         )
-        price.provenance = {**catalog.provenance, **rate.get("provenance", {})}
+        session.add(price)
+        prices.append(price)
+        stored += 1
+    now = datetime.now(UTC)
     version = existing or CatalogVersion(id=uuid.uuid4(), catalog_id=catalog.catalog_id)
     version.schema_version = catalog.schema_version
     version.artifact_digest = catalog.digest
@@ -409,13 +474,14 @@ def import_catalog(session: Session, catalog: ValidatedCatalog) -> dict:
         other.active = False
     version.active = True
     session.flush()
-    return {
-        "catalog_id": catalog.catalog_id,
-        "rates": len(catalog.rates),
-        "digest": catalog.digest,
-        "source": version.source,
-        "replaced": existing is not None,
-    }
+    return {**summary, "source": version.source, "stored": stored, "unchanged": False}
+
+
+def _configuration(price: PriceVersion) -> tuple:
+    return (
+        price.provider, price.machine_type, price.region, price.purchase_model,
+        price.accelerator_type, price.accelerator_count,
+    )
 
 
 def refresh(
@@ -475,21 +541,23 @@ def coverage(session: Session) -> dict:
             PriceVersion.region,
             PriceVersion.purchase_model,
             PriceVersion.machine_type,
+            PriceVersion.accelerator_type,
+            PriceVersion.accelerator_count,
             PriceVersion.catalog_id,
-        ).order_by(PriceVersion.region, PriceVersion.machine_type)
+        ).order_by(PriceVersion.region, PriceVersion.machine_type, PriceVersion.accelerator_count)
     ).all()
     version = active_catalog(session)
     claimed = (version.coverage if version else {}) or {}
     priced_regions = sorted({row.region for row in rows})
     return {
         "active_catalog_id": version.catalog_id if version else None,
-        # Rows from earlier catalog versions stay, so they can price earlier
-        # work; counting them as the active catalog's shape would overstate it.
-        "active_rate_count": sum(
-            1 for row in rows if version and row.catalog_id == version.catalog_id
-        ),
+        # Repeated prices are not stored again, so the active catalog's own
+        # count comes from the catalog, not from the rows tagged with it.
+        "active_rate_count": version.rate_count if version else 0,
         "distinct_combinations": len({
-            (row.provider, row.region, row.purchase_model, row.machine_type) for row in rows
+            (row.provider, row.region, row.purchase_model, row.machine_type,
+             row.accelerator_type, row.accelerator_count)
+            for row in rows
         }),
         "retained_rate_count": len(rows),
         "observed_at": version.observed_at.isoformat() if version else None,
@@ -508,6 +576,8 @@ def coverage(session: Session) -> dict:
                 "region": row.region,
                 "purchase_model": row.purchase_model,
                 "machine_type": row.machine_type,
+                "accelerator_type": row.accelerator_type,
+                "accelerator_count": row.accelerator_count,
                 "catalog_id": row.catalog_id,
             }
             for row in rows

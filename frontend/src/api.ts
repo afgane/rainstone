@@ -295,7 +295,7 @@ export interface InvocationDetail extends Invocation {
 
 export interface MachineCapacity {
   vcpu: string; memory_mib: string;
-  /** The GPUs the machine type always comes with; null for a machine without them. */
+  /** The GPUs the machine type comes with or that are attached to it; null for a machine without them. */
   gpu: { count: string; model: string } | null;
   source: "published_machine_shape";
 }

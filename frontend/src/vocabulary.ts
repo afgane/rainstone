@@ -559,7 +559,7 @@ export function needsCostNote(quality: string): boolean {
   return quality !== "complete" && quality !== "approximate";
 }
 
-const PURCHASE_MODEL: Record<string, string> = { on_demand: "On-demand", spot: "Spot", preemptible: "Preemptible" };
+const PURCHASE_MODEL: Record<string, string> = { on_demand: "On-demand", spot: "Spot", flex_start: "Flex-start" };
 
 /** The purchase model as recorded; one that is not known here is shown as it came. */
 export function purchaseModelLabel(model: string): string {

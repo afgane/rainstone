@@ -230,3 +230,10 @@ def test_attached_gpus_must_be_priced_by_a_gpu_component() -> None:
 def test_malformed_fields_are_catalog_errors_not_crashes(rate) -> None:
     with pytest.raises(CatalogError):
         validate(v3(rate), source="test")
+
+
+@pytest.mark.parametrize("value", ["yesterday", "2026-01-01T00:00:00", 5])
+def test_an_unusable_effective_from_is_a_catalog_error(value) -> None:
+    rate = {**json.loads(artifact())["rates"][0], "effective_from": value}
+    with pytest.raises(CatalogError, match="effective_from"):
+        validate(artifact(rates=[rate]), source="test")

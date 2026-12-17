@@ -98,14 +98,24 @@ def attached_gpu_model(accelerator_type: str | None) -> str | None:
     return None
 
 
-def machine_capacity(provider: str, machine_type: str | None) -> dict | None:
-    """The machine's own vCPUs, memory and GPUs, never what a job asked of it."""
+def machine_capacity(
+    provider: str, machine_type: str | None,
+    accelerator_type: str | None = None, accelerator_count: int | None = None,
+) -> dict | None:
+    """The machine's own vCPUs, memory and GPUs, never what a job asked of it.
+
+    GPUs are the ones the machine type comes with, or those attached to it. An
+    attached GPU the registry cannot name is left out rather than guessed.
+    """
     if provider != "gcp" or not machine_type:
         return None
     shape = _shapes(_path()).get(machine_type)
     if shape is None:
         return None
     vcpu, memory_mib, gpu = shape
+    model = attached_gpu_model(accelerator_type) if accelerator_count else None
+    if model:
+        gpu = {"count": str(accelerator_count), "model": model}
     return {
         "vcpu": str(vcpu),
         "memory_mib": format(memory_mib.normalize(), "f"),

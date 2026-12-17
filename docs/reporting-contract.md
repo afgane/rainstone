@@ -386,8 +386,9 @@ Every report's `meta.price_list` names the active price catalog and when its
 prices were read from Google Cloud (`observed_at`), or is null when no catalog
 is loaded. Its `url` is the published copy of that exact catalog version, so a
 reader sees the rates the estimates used rather than Google's page as it reads
-today; it is null for a catalog bundled with the release. Estimates always use
-Google's published on-demand prices, never an account's own discounted rates.
+today; it is null for a catalog bundled with the release. Estimates use
+Google's published list prices for how each machine was provisioned
+(on-demand, Spot or flex-start), never an account's own discounted rates.
 
 ## Job details
 
@@ -482,16 +483,21 @@ place the cost in its observed intervals, so charts, jobs, workflow runs and
 exports reconcile with Overview. Reading a report never extends the cutoff
 to the current time or closes the source lifetime.
 
-The calculation version is `observed-batch-v1`. The next collector
-calculation rebuilds existing cost lines from retained observations, even
-when those observations have not changed. No database migration is needed.
+The calculation version is `observed-batch-v2`, which prices a VM with the
+GPUs attached to it. The next collector calculation rebuilds existing cost
+lines from retained observations, even when those observations have not
+changed.
 
 **Machine size.** A resource's `machine_capacity` gives the machine's own
 `vcpu` and `memory_mib`, read from the reviewed registry of priced GCP shapes
 (`catalog/gcp-machine-shapes.json`, `source` `published_machine_shape`). Its
 `gpu` is the `count` and `model` of the GPUs the machine type always comes
-with, such as `{"count": "1", "model": "NVIDIA L4"}` for `g2-standard-4`, and
-null for a machine without them. The machine's price already includes them. The
+with, such as `{"count": "1", "model": "NVIDIA L4"}` for `g2-standard-4`, or
+of the GPUs attached to it, such as `{"count": "1", "model": "NVIDIA T4"}`
+for an `n1-standard-4` with one T4, and null for a machine without them. The
+machine's price already includes them. A resource's `purchase_model` is
+`on_demand`, `spot` or `flex_start`, or the provider's own word for a model
+the catalog does not price. The
 collector records a machine's type, never its capacity. It is null for any
 type the registry does not list, and never stands in for `requested_vcpu` or
 `requested_memory_mib`, which are what the job asked for.
@@ -599,7 +605,11 @@ only through attempts, lifetimes and job resource hints, which are covered.
 Collector health is reported separately from web health: `/api/freshness`
 carries per-source status, cursors, lag and recorded observation gaps, and
 `/api/status` carries the same read-only self-checks as `rainstone doctor`,
-sanitized for download through the normal authenticated route.
+sanitized for download through the normal authenticated route. Among them,
+`price_catalog` passes while the price feed is being read successfully, however
+old the active catalog is, since a new catalog is published only when a price
+changes; `price_catalog_regions`, recorded by the collector, warns when the
+Batch or Galaxy server region is not one the current price list covers.
 `/api/freshness` also names the tenant's current `revision_id`, the one a
 report requested now would be pinned to, or null while changed facts await
 recalculation. It is cheap to read, so an open page polls it to learn that

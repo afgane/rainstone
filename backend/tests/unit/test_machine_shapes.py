@@ -86,3 +86,15 @@ def test_a_registry_without_attached_gpus_does_not_claim_none_can_carry_them(mon
     path.write_text(json.dumps({"shapes": []}))
     monkeypatch.setattr(get_settings(), "machine_shapes_path", path)
     assert machine_shapes.attached_gpu_families() is None
+
+
+def test_attached_gpus_are_part_of_the_machine_size() -> None:
+    capacity = machine_capacity("gcp", "n1-standard-4", "nvidia-tesla-t4", 2)
+    assert capacity["gpu"] == {"count": "2", "model": "NVIDIA T4"}
+    assert machine_capacity("gcp", "n1-standard-4", "", 0)["gpu"] is None
+
+
+def test_an_unknown_attached_gpu_does_not_erase_the_gpus_a_machine_comes_with() -> None:
+    capacity = machine_capacity("gcp", "g2-standard-4", "nvidia-unknown", 1)
+    assert capacity["gpu"] == {"count": "1", "model": "NVIDIA L4"}
+    assert machine_capacity("gcp", "n1-standard-4", "nvidia-unknown", 1)["gpu"] is None

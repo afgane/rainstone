@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from rainstone.machine_shapes import attached_gpu_families, attached_gpu_model, machine_family
 from rainstone.models import (
     CapacityRelationship,
     CostLine,
@@ -23,9 +24,10 @@ from rainstone.models import (
     ResourceLifetime,
     ResourceSegment,
 )
+from rainstone.prices import price_in_effect
 from rainstone.resource_phases import PhaseWindow, phase_windows, summarize_phases
 
-CALCULATION_VERSION = "observed-batch-v1"
+CALCULATION_VERSION = "observed-batch-v2"
 SERVER_CALCULATION_VERSION = "galaxy-server-v1"
 MINIMUM_BILLED_SECONDS = Decimal("60")
 
@@ -70,14 +72,41 @@ def _windows(
 
 
 def _active_price(prices: Sequence[PriceVersion], at: datetime) -> PriceVersion | None:
-    applicable = [
-        price for price in prices if price.effective_from is None or price.effective_from <= at
-    ]
-    if not applicable:
+    return price_in_effect(prices, at)
+
+
+def price_accelerators(lifetime) -> tuple[str, int] | None:
+    """The attached GPUs to price a VM with: ''/0 for none, None when unknown.
+
+    A VM of a family that can carry attached GPUs, whose GPUs were never
+    observed, has no price: pricing it as the bare machine would understate a
+    VM that carried some.
+    """
+    count = getattr(lifetime, "accelerator_count", None)
+    if count is not None:
+        accelerator_type = getattr(lifetime, "accelerator_type", None) or ""
+        if not count:
+            return "", 0
+        return (accelerator_type, count) if accelerator_type else None
+    families = attached_gpu_families()
+    if families is None:
         return None
-    return max(
-        applicable, key=lambda price: price.effective_from or datetime.min.replace(tzinfo=UTC)
-    )
+    if lifetime.machine_type and machine_family(lifetime.machine_type) in families:
+        return None
+    return "", 0
+
+
+def _missing_price_reason(lifetime) -> str:
+    accelerators = price_accelerators(lifetime)
+    if accelerators is None and attached_gpu_families() is None:
+        return "The machine shape registry could not be read, so attached GPUs cannot be ruled out."
+    if accelerators is None:
+        return "The GPUs attached to this machine were not recorded, so it cannot be priced."
+    accelerator_type, count = accelerators
+    if count:
+        model = attached_gpu_model(accelerator_type) or accelerator_type
+        return f"No published price for {lifetime.machine_type} with {count} {model} GPU{'s' if count != 1 else ''}."
+    return "No applicable machine price was found."
 
 
 def _observed_seconds(windows: Sequence[tuple[datetime, datetime]]) -> Decimal:
@@ -255,7 +284,7 @@ def _calculate_lifetime(
         return _unavailable("Resource lifetime is incomplete.")
     prices = list(price) if isinstance(price, Sequence) else ([price] if price is not None else [])
     if not prices:
-        return _unavailable("No applicable machine price was found.", Quality.unpriced)
+        return _unavailable(_missing_price_reason(lifetime), Quality.unpriced)
     if _observed_seconds(windows) <= 0:
         return _unavailable("Resource lifetime is not positive.")
     priced = price_windows(windows, prices, phases=phases)
@@ -469,28 +498,42 @@ def applicable_prices(
     region: str | None,
     machine_type: str | None,
     purchase_model: str | None,
+    accelerator_type: str,
+    accelerator_count: int,
 ) -> list[PriceVersion]:
-    """Every price for one shape; only those in effect at a given time apply.
+    """Every price for one configuration; only those in effect at a given time apply.
 
     Prices that take effect later are kept so unpriced work can say that its
-    shape is priced, just not for when it ran.
+    configuration is priced, just not for when it ran.
     """
     statement = select(PriceVersion).where(
-        PriceVersion.provider == provider,
-        PriceVersion.region == region,
         PriceVersion.machine_type == machine_type,
+        PriceVersion.region == region,
         PriceVersion.purchase_model == purchase_model,
+        PriceVersion.accelerator_type == accelerator_type,
+        PriceVersion.accelerator_count == accelerator_count,
+        PriceVersion.provider == provider,
     )
-    return list(session.scalars(statement.order_by(PriceVersion.effective_from.asc().nullsfirst())))
+    return list(session.scalars(statement.order_by(
+        PriceVersion.effective_from.asc().nullsfirst(),
+        PriceVersion.observed_at.asc(),
+        PriceVersion.catalog_id.asc(),
+    )))
 
 
 def _applicable_prices(session: Session, lifetime: ResourceLifetime) -> list[PriceVersion]:
+    accelerators = price_accelerators(lifetime)
+    if accelerators is None:
+        return []
+    accelerator_type, accelerator_count = accelerators
     return applicable_prices(
         session,
         provider=lifetime.provider,
         region=lifetime.region,
         machine_type=lifetime.machine_type,
         purchase_model=lifetime.purchase_model,
+        accelerator_type=accelerator_type,
+        accelerator_count=accelerator_count,
     )
 
 

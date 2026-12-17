@@ -76,8 +76,10 @@ def test_the_publishers_own_output_imports_and_activates(session) -> None:
 
 
 def test_a_representative_job_prices_from_the_publishers_imported_rate(session) -> None:
-    """N2 standard 2-vCPU running one hour in us-central1: an actual imported
-    PriceVersion feeding the existing per-lifetime calculation.
+    """N2 standard 4-vCPU running one hour in us-central1: an actual imported
+    PriceVersion feeding the existing per-lifetime calculation. The shared test
+    database prices n2-standard-2 already, so this uses a shape only the
+    publisher's catalog prices.
     """
     document, key_id, public = _signed_catalog()
     import_catalog(session, _validated(document, key_id, public))
@@ -85,11 +87,11 @@ def test_a_representative_job_prices_from_the_publishers_imported_rate(session) 
     price = session.scalars(
         select(PriceVersion).where(
             PriceVersion.catalog_id == "test-publisher-import",
-            PriceVersion.machine_type == "n2-standard-2",
+            PriceVersion.machine_type == "n2-standard-4",
             PriceVersion.region == "us-central1",
         )
     ).one()
-    assert price.hourly_rate == Decimal("0.097118")
+    assert price.hourly_rate == Decimal("0.194236")
 
     start = datetime(2026, 9, 22, tzinfo=UTC)
     job = ResourceLifetime(
@@ -97,7 +99,7 @@ def test_a_representative_job_prices_from_the_publishers_imported_rate(session) 
         resource_key="gce:demo/us-central1-a/900",
         resource_uid="900",
         region="us-central1",
-        machine_type="n2-standard-2",
+        machine_type="n2-standard-4",
         purchase_model="on_demand",
         capacity_relationship=CapacityRelationship.dedicated,
         observed_start=start,
@@ -107,7 +109,7 @@ def test_a_representative_job_prices_from_the_publishers_imported_rate(session) 
     )
     lines = calculate_lifetime(job, [], price)
     additional = next(line for line in lines if line.basis == "additional")
-    assert additional.amount == Decimal("0.097118")
+    assert additional.amount == Decimal("0.194236")
 
 
 def test_a_g2_job_prices_with_its_gpu_from_the_publishers_imported_rate(session) -> None:

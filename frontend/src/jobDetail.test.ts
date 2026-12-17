@@ -297,4 +297,9 @@ describe("formatMachineCapacity", () => {
     expect(formatMachineCapacity(one)).toBe("4 vCPUs · 16 GiB memory · 1 NVIDIA L4 GPU");
     expect(formatMachineCapacity(two)).toBe("24 vCPUs · 96 GiB memory · 2 NVIDIA L4 GPUs");
   });
+
+  it("names GPUs attached to the machine the same way", () => {
+    const attached = { vcpu: "4", memory_mib: "15360", gpu: { count: "1", model: "NVIDIA T4" } };
+    expect(formatMachineCapacity(attached)).toBe("4 vCPUs · 15 GiB memory · 1 NVIDIA T4 GPU");
+  });
 });
