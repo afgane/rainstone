@@ -5,7 +5,8 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from gcp_pricing.shapes import ShapeRegistryError, load_shapes
+from gcp_pricing.mapping import ATTACHED_GPUS, BUNDLED_GPUS
+from gcp_pricing.shapes import AttachedGpu, ShapeRegistryError, load_shapes
 
 REGISTRY = Path("catalog/gcp-machine-shapes.json")
 
@@ -155,3 +156,65 @@ def test_a_duplicate_machine_type_is_rejected(tmp_path) -> None:
 def test_a_missing_registry_file_is_rejected(tmp_path) -> None:
     with pytest.raises(ShapeRegistryError, match="not found"):
         load_shapes(tmp_path / "missing.json")
+
+
+def test_every_n1_shape_can_carry_one_two_or_four_t4s() -> None:
+    t4 = AttachedGpu("nvidia-tesla-t4", "NVIDIA T4", (1, 2, 4))
+    for shape in load_shapes(REGISTRY):
+        assert shape.attachable_gpus == ((t4,) if shape.family == "n1" else ())
+
+
+def test_the_registry_and_the_sku_mapping_agree_on_gpu_types() -> None:
+    registry = json.loads(REGISTRY.read_text())
+    bundled = {entry["family"]: entry["gpu_accelerator_type"] for entry in registry["shapes"] if "gpu_count" in entry}
+    assert bundled == BUNDLED_GPUS
+    assert tuple(entry["accelerator_type"] for entry in registry["attached_gpus"]) == ATTACHED_GPUS
+
+
+def _registry_with_attached(tmp_path, attached) -> Path:
+    path = tmp_path / "shapes.json"
+    shapes = [
+        {
+            "machine_type": "n1-standard-4",
+            "family": "n1",
+            "variant": "standard",
+            "vcpu": 4,
+            "memory_gib": "15",
+            "source_ref": "https://example.invalid",
+        },
+        {
+            "machine_type": "g2-standard-4",
+            "family": "g2",
+            "variant": "standard",
+            "vcpu": 4,
+            "memory_gib": "16",
+            "gpu_count": 1,
+            "gpu_model": "NVIDIA L4",
+            "source_ref": "https://example.invalid",
+        },
+    ]
+    path.write_text(json.dumps({"shapes": shapes, "attached_gpus": attached}))
+    return path
+
+
+T4 = {"accelerator_type": "nvidia-tesla-t4", "gpu_model": "NVIDIA T4", "families": ["n1"], "counts": [1, 2, 4]}
+
+
+@pytest.mark.parametrize(
+    ("attached", "message"),
+    [
+        ({}, "must be a list"),
+        ([{**T4, "accelerator_type": ""}], "needs an accelerator_type"),
+        ([T4, T4], "duplicate attached GPU"),
+        ([{**T4, "gpu_model": ""}], "must be a name"),
+        ([{**T4, "families": []}], "must list the families"),
+        ([{**T4, "families": ["n1", "n1"]}], "must list the families"),
+        ([{**T4, "counts": [0]}], "distinct positive integers"),
+        ([{**T4, "counts": [1, 1]}], "distinct positive integers"),
+        ([{**T4, "families": ["n9"]}], "families with no shapes: n9"),
+        ([{**T4, "families": ["g2"]}], "cannot carry attached ones: g2"),
+    ],
+)
+def test_a_malformed_attached_gpu_is_rejected(tmp_path, attached, message) -> None:
+    with pytest.raises(ShapeRegistryError, match=message):
+        load_shapes(_registry_with_attached(tmp_path, attached))

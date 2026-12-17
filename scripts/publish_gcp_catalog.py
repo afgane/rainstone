@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Fetch, normalize, validate, sign and write the GCP compute price catalog.
 
-Scope: on-demand, USD compute prices for T2D standard, N2
-standard/highmem/highcpu and G2 standard (with their NVIDIA L4 GPUs) only,
-across their priced US regions. See `docs/gcp-pricing-publisher.md` for the
-maintainer runbook.
+Scope: USD list prices for T2D standard, N2 standard/highmem/highcpu, G2
+standard (with their NVIDIA L4 GPUs), A2 highgpu/megagpu (with their NVIDIA
+A100 40GB GPUs) and N1 standard/highmem/highcpu, bare and with 1, 2 or 4
+attached NVIDIA T4 GPUs; on-demand, Spot and flex-start wherever Google offers
+them; in us-central1 and us-east4. See `docs/gcp-pricing-publisher.md` for
+the maintainer runbook.
+
+A run that would not change any published price writes nothing and reports
+`changed=false`, so the archive grows only when prices change.
 
 Runnable locally without publishing anything: `--output-dir` just writes a
 directory tree (`gcp/versions/<catalog_id>.json` and `gcp/latest.json`).
@@ -23,14 +28,18 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from gcp_pricing.catalog_api import CatalogFetchError, discover_compute_engine_service, list_skus
 from gcp_pricing.history import DEFAULT_HISTORY_MONTHS, date_from_history
-from gcp_pricing.mapping import MAPPING_VERSION, MappingError, build_region_rates
+from gcp_pricing.mapping import MappingError, build_region_rates
 from gcp_pricing.output import (
     PublishError,
-    build_catalog_document,
+    assemble_catalog,
     build_rates,
+    catalog_changed,
+    catalog_skus,
     check_no_regression,
     check_required_regions,
-    load_previous_rates,
+    load_previous_catalog,
+    serialize,
+    sign_catalog,
     write_local,
 )
 from gcp_pricing.shapes import DEFAULT_PATH as DEFAULT_SHAPES_PATH
@@ -61,24 +70,25 @@ def run(
     shapes_path: Path,
     output_dir: Path | None,
     previous_catalog: str | None,
-    acknowledged_regressions: tuple[tuple[str, str], ...] = (),
+    acknowledged_regressions: tuple[tuple[str, str, str], ...] = (),
     history_months: int = DEFAULT_HISTORY_MONTHS,
     timeout: int = 30,
     retries: int = 3,
     now: datetime | None = None,
-) -> dict:
+) -> dict | None:
     """Fetch, normalize, validate, sign and (unless `output_dir` is None) write.
 
-    Returns the signed catalog document either way, so a dry run can still be
-    inspected by the caller.
+    Returns the signed catalog document, so a dry run can still be inspected
+    by the caller, or None when no price changed since `previous_catalog`:
+    then nothing is signed or written.
     """
     observed_at = now or datetime.now(UTC)
     shapes = load_shapes(shapes_path)
     service_name = discover_compute_engine_service(api_key, timeout=timeout, retries=retries)
     skus = list_skus(service_name, api_key, timeout=timeout, retries=retries)
-    region_rates, problems = build_region_rates(skus, now=observed_at)
-    region_rates, history_problems = date_from_history(
-        region_rates,
+    table, problems = build_region_rates(skus, now=observed_at)
+    table, history_problems = date_from_history(
+        table,
         lambda start, end: list_skus(
             service_name, api_key, start_time=start, end_time=end, timeout=timeout, retries=retries
         ),
@@ -87,27 +97,34 @@ def run(
     )
     for problem in problems + history_problems:
         print(f"gcp_pricing: {problem}", file=sys.stderr)
-    check_required_regions(region_rates)
-    rates = build_rates(shapes, region_rates, observed_at=observed_at, mapping_version=MAPPING_VERSION)
-    previous_rates = load_previous_rates(previous_catalog, timeout=timeout)
-    check_no_regression(previous_rates, rates, acknowledged=acknowledged_regressions)
-    document = build_catalog_document(
-        rates, observed_at=observed_at, key_id=key_id, private_key=private_key
+    rates = build_rates(shapes, table)
+    check_required_regions(rates)
+    previous = load_previous_catalog(previous_catalog, timeout=timeout)
+    check_no_regression(
+        previous.get("rates", []) if previous else [], rates, acknowledged=acknowledged_regressions
     )
-    if output_dir is not None:
+    document = assemble_catalog(rates, catalog_skus(table, rates), observed_at=observed_at)
+    if not catalog_changed(previous, document):
+        return None
+    document = sign_catalog(document, key_id=key_id, private_key=private_key)
+    if output_dir is None:
+        serialize(document)
+    else:
         version_path, latest_path = write_local(document, output_dir)
         print(f"wrote {version_path}")
         print(f"wrote {latest_path}")
     return document
 
 
-def _parse_acknowledged(values: list[str]) -> tuple[tuple[str, str], ...]:
+def _parse_acknowledged(values: list[str]) -> tuple[tuple[str, str, str], ...]:
     parsed = []
     for value in values:
-        family, _, region = value.partition(":")
-        if not family or not region:
-            raise CliError(f"--acknowledge-regression must be family:region, got {value!r}")
-        parsed.append((family, region))
+        parts = tuple(value.split(":"))
+        if len(parts) != 3 or not all(parts):
+            raise CliError(
+                f"--acknowledge-regression must be kind:purchase_model:region, got {value!r}"
+            )
+        parsed.append(parts)
     return tuple(parsed)
 
 
@@ -130,14 +147,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--previous-catalog",
         default=None,
-        help="Path or URL to the last published latest.json, checked for coverage regression",
+        help=(
+            "Path or URL to the last published latest.json, checked for coverage "
+            "regression and compared to decide whether any price changed"
+        ),
     )
     parser.add_argument(
         "--acknowledge-regression",
         action="append",
         default=[],
-        metavar="FAMILY:REGION",
-        help="Explicitly accept losing coverage for family:region (repeatable)",
+        metavar="KIND:PURCHASE_MODEL:REGION",
+        help=(
+            "Explicitly accept losing coverage for a family or attached GPU type, "
+            "for example n2:spot:us-east4 or nvidia-tesla-t4:on_demand:us-east4 (repeatable)"
+        ),
     )
     parser.add_argument(
         "--history-months",
@@ -174,9 +197,13 @@ def main(argv: list[str] | None = None) -> int:
     except (CatalogFetchError, ShapeRegistryError, MappingError, PublishError, CliError) as error:
         print(f"gcp_pricing: {error}", file=sys.stderr)
         return 1
+    if document is None:
+        print("changed=false: no price changed since the previous catalog; nothing written")
+        return 0
     print(
-        f"catalog_id={document['catalog_id']} rates={len(document['rates'])} "
-        f"regions={document['coverage']['regions']}"
+        f"changed=true catalog_id={document['catalog_id']} rates={len(document['rates'])} "
+        f"skus={len(document['skus'])} bytes={len(serialize(document))} "
+        f"regions={sorted({rate['region'] for rate in document['rates']})}"
     )
     return 0
 

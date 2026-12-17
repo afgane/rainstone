@@ -88,6 +88,7 @@ services:
       - ./catalog:/app/catalog:ro
       - ./scripts:/app/scripts:ro
       - ./docs:/app/docs
+      - ./.github:/app/.github:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 3s

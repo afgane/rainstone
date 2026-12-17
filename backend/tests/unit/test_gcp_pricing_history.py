@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from gcp_pricing.catalog_api import CatalogFetchError
 from gcp_pricing.history import Month, date_from_history, months_back
-from gcp_pricing.mapping import ComponentRates, PricePoint
+from gcp_pricing.mapping import ComponentRates, PricePoint, PriceTable
 
 NOW = datetime(2026, 9, 22, 12, tzinfo=UTC)
 SEPTEMBER = datetime(2026, 9, 1, 7, tzinfo=UTC)
@@ -52,18 +52,23 @@ def history(months: dict[datetime, list[dict] | Exception]):
     return list_month
 
 
-def n2_rates(cpu_rate: str = "0.031611") -> dict:
-    return {
-        ("n2", "us-central1"): ComponentRates(point("cpu", cpu_rate), point("ram", "0.004237", "GiBy.h"))
-    }
+def n2_rates(cpu_rate: str = "0.031611") -> PriceTable:
+    return PriceTable(
+        machines={
+            ("n2", "on_demand", "us-central1"): ComponentRates(
+                point("cpu", cpu_rate), point("ram", "0.004237", "GiBy.h")
+            )
+        },
+        gpus={},
+    )
 
 
 def ram_unchanged(*months: datetime) -> dict[datetime, list[dict]]:
     return {month: [sku("ram", (month.isoformat(), "0.004237"), unit="GiBy.h")] for month in months}
 
 
-def dated(rates: dict) -> tuple[str | None, str | None]:
-    component = rates[("n2", "us-central1")]
+def dated(table: PriceTable) -> tuple[str | None, str | None]:
+    component = table.machines[("n2", "on_demand", "us-central1")]
     return component.cpu.effective_time, component.ram.effective_time
 
 
@@ -196,11 +201,14 @@ def test_no_history_months_leaves_listing_dates() -> None:
 
 
 def test_a_gpu_is_dated_like_any_other_component() -> None:
-    region_rates = {
-        ("g2", "us-central1"): ComponentRates(
-            point("cpu", "0.024988"), point("ram", "0.002928", "GiBy.h"), point("gpu", "0.56004")
-        )
-    }
+    table = PriceTable(
+        machines={
+            ("g2", "on_demand", "us-central1"): ComponentRates(
+                point("cpu", "0.024988"), point("ram", "0.002928", "GiBy.h"), point("gpu", "0.56004")
+            )
+        },
+        gpus={},
+    )
     listing = {
         SEPTEMBER: [
             sku("cpu", ("2026-09-01T07:00:00Z", "0.024988")),
@@ -208,5 +216,39 @@ def test_a_gpu_is_dated_like_any_other_component() -> None:
             sku("gpu", ("2026-09-01T07:00:00Z", "0.56004")),
         ]
     }
-    rates, _problems = date_from_history(region_rates, history(listing), now=NOW, months=1)
-    assert rates[("g2", "us-central1")].gpu.effective_time == "2026-09-01T07:00:00Z"
+    rates, _problems = date_from_history(table, history(listing), now=NOW, months=1)
+    assert rates.machines[("g2", "on_demand", "us-central1")].gpu.effective_time == "2026-09-01T07:00:00Z"
+
+
+def test_an_attached_gpu_price_is_dated_from_its_history_too() -> None:
+    """Left at the read day, it would date every N1 + T4 rate from the publish
+    day, and T4 work that ran before then would stay unpriced.
+    """
+    table = PriceTable(
+        machines={},
+        gpus={
+            ("nvidia-tesla-t4", "on_demand", "us-central1"): point("t4", "0.35"),
+            ("nvidia-tesla-t4", "spot", "us-central1"): point("t4-spot", "0.21"),
+        },
+    )
+    listing = {
+        month: [sku("t4", ("2025-01-01T08:00:00Z", "0.35")), sku("t4-spot", ("2026-08-20T07:00:00Z", "0.21"))]
+        for month in (SEPTEMBER, AUGUST)
+    }
+    rates, problems = date_from_history(table, history(listing), now=NOW, months=2)
+    assert problems == []
+    assert rates.gpus[("nvidia-tesla-t4", "on_demand", "us-central1")].effective_time == "2026-08-01T07:00:00Z"
+    assert rates.gpus[("nvidia-tesla-t4", "spot", "us-central1")].effective_time == "2026-08-20T07:00:00Z"
+
+
+def test_a_future_dated_version_in_the_current_month_keeps_the_read_day_date() -> None:
+    """An announced price change lists a version dated after now, which ends
+    the walk at once: earlier work stays unpriced, never wrongly priced.
+    """
+    listing = ram_unchanged(SEPTEMBER, AUGUST)
+    listing[SEPTEMBER] = listing[SEPTEMBER] + [
+        sku("cpu", ("2026-09-01T07:00:00Z", "0.031611"), ("2026-10-01T07:00:00Z", "0.033000"))
+    ]
+    listing[AUGUST] = listing[AUGUST] + [sku("cpu", ("2026-08-01T07:00:00Z", "0.031611"))]
+    rates, _problems = date_from_history(n2_rates(), history(listing), now=NOW, months=2)
+    assert dated(rates)[0] == LISTING_DAY
