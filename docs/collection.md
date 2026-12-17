@@ -130,6 +130,17 @@ operation IDs and an explicit uncertainty note. When only task events are
 available, the lifetime is marked as missing provisioning overhead. Every API
 listing is paginated.
 
+Each VM's purchase model and attached GPUs are recorded for pricing. The
+purchase model comes from Compute's `scheduling.provisioningModel` (a
+preemptible VM without one is Spot), else from Batch; when Batch reported the
+VM's shape without a model, it is on-demand, Batch's own default, and when
+nothing reported the shape the model stays unknown. Attached GPUs come from
+Compute's `guestAccelerators` while the VM exists, else from the Batch job's
+allocation policy. The GPUs a G2 or A2 machine comes with are not attached
+GPUs. A VM whose attached GPUs were never observed keeps them unknown, which
+leaves an N1 VM unpriced rather than priced as the bare machine, and a
+reading from Compute is never replaced by one from the allocation policy.
+
 ## Resource lifetimes and attempts
 
 A **resource lifetime** is one chargeable provider resource, keyed by project,

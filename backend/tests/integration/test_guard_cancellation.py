@@ -9,9 +9,17 @@ from rainstone.collector import batch_targets
 from rainstone.config import Settings
 from rainstone.galaxy_control import GalaxyControlError
 from rainstone.guard_cancellation import reconcile_cancellations
-from rainstone.models import ExecutionAttempt, GuardAudit, GuardCancellation, Job, SpendGuard
+from rainstone.models import (
+    CostLine,
+    ExecutionAttempt,
+    GuardAudit,
+    GuardCancellation,
+    Job,
+    PriceVersion,
+    SpendGuard,
+)
 from rainstone.spend_guard import set_policy, status
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 
 from .test_batch_spend import START, spend_source  # noqa: F401
 
@@ -71,7 +79,15 @@ def test_the_cleanup_copy_of_a_cancelled_vm_keeps_its_gpus(spend_source, monkeyp
     resource.accelerator_type = "nvidia-tesla-t4"
     resource.accelerator_count = 1
     resource.facts = {**(resource.facts or {}), "accelerator_source": "compute_instance"}
+    # A VM with an attached T4 is priced only by a price that includes it.
+    price = PriceVersion(
+        id=uuid.uuid4(), catalog_id=str(uuid.uuid4()), provider="gcp", region="test", machine_type="test-vm",
+        purchase_model="on_demand", accelerator_type="nvidia-tesla-t4", accelerator_count=1, currency="USD",
+        hourly_rate=Decimal("2"), observed_at=START, effective_from=START, provenance={},
+    )
+    session.add(price)
     session.flush()
+    request_cleanup = [price.id]
     settings = configure(spend_source)
     galaxy, gcp = clients(spend_source)
     copies = []
@@ -87,6 +103,9 @@ def test_the_cleanup_copy_of_a_cancelled_vm_keeps_its_gpus(spend_source, monkeyp
     session.refresh(resource)
     assert (resource.accelerator_type, resource.accelerator_count) == ("nvidia-tesla-t4", 1)
     assert resource.facts["accelerator_source"] == "compute_instance"
+    session.execute(update(CostLine).where(CostLine.price_version_id.in_(request_cleanup)).values(price_version_id=None))
+    session.execute(delete(PriceVersion).where(PriceVersion.id.in_(request_cleanup)))
+    session.commit()
 
 
 def test_partial_failure_retries_after_restart_and_waits_for_vm_deletion(spend_source):
