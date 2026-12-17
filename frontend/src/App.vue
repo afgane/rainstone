@@ -1120,8 +1120,8 @@ onBeforeUnmount(() => {
             <p>
               {{ summary.observation_window.semantics }} interval in
               {{ summary.observation_window.timezone }}. Amounts are estimates in USD covering
-              compute only, at Google Cloud's published on-demand prices; disks, network,
-              discounts, credits and taxes are excluded.
+              compute only, at Google Cloud's published prices for how each VM was provisioned;
+              disks, network, discounts, credits and taxes are excluded.
             </p>
             <p v-if="summary.price_list">
               Price list updated {{ formatDateTime(summary.price_list.observed_at, state.timezone) }}.
