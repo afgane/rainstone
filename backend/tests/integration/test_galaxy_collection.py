@@ -903,3 +903,65 @@ def test_a_deleted_vm_closes_the_window_its_live_read_opened() -> None:
             if tenant is not None:
                 session.delete(tenant)
                 session.commit()
+
+
+def test_a_compute_gpu_reading_outlives_the_vm() -> None:
+    """Compute sees the VM itself; the Batch policy only what was asked for.
+
+    Once the VM is deleted only the policy is left, and it must neither
+    replace what Compute saw nor be erased by an observation without GPUs.
+    """
+    from dataclasses import replace
+
+    from rainstone.adapters.contracts import NormalizedLifetime
+    from rainstone.ingestion import upsert_lifetime
+    from rainstone.models import ResourceLifetime
+
+    tenant_id = stable_id("tenant", f"gpus-{uuid.uuid4().hex[:8]}")
+    key = f"instance-{uuid.uuid4().hex[:8]}"
+    unobserved = NormalizedLifetime(
+        provider="gcp", resource_key=key, resource_uid=key,
+        capacity_relationship=CapacityRelationship.dedicated,
+        observed_start=datetime(2026, 12, 10, 15, tzinfo=UTC),
+        timing_method="batch_task_events", machine_type="a2-highgpu-1g",
+    )
+    from_policy = replace(
+        unobserved, accelerator_type="", accelerator_count=0,
+        facts={"accelerator_source": "batch_allocation_policy"},
+    )
+    from_compute = replace(
+        unobserved, accelerator_type="nvidia-tesla-a100", accelerator_count=2,
+        timing_method="compute_instance_timestamps",
+        facts={"accelerator_source": "compute_instance"},
+    )
+
+    def stored(session) -> tuple:
+        session.flush()
+        row = session.scalar(select(ResourceLifetime).where(ResourceLifetime.tenant_id == tenant_id))
+        return row.accelerator_type, row.accelerator_count, row.facts.get("accelerator_source")
+
+    try:
+        with Session(engine) as session:
+            session.add(Tenant(id=tenant_id, slug=str(tenant_id), display_name="gpus"))
+            session.flush()
+            upsert_lifetime(session, tenant_id, unobserved)
+            assert stored(session) == (None, None, None)
+            upsert_lifetime(session, tenant_id, from_policy)
+            assert stored(session) == ("", 0, "batch_allocation_policy")
+            upsert_lifetime(session, tenant_id, from_compute)
+            assert stored(session) == ("nvidia-tesla-a100", 2, "compute_instance")
+            upsert_lifetime(session, tenant_id, from_policy)
+            assert stored(session) == ("nvidia-tesla-a100", 2, "compute_instance")
+            upsert_lifetime(session, tenant_id, unobserved)
+            assert stored(session) == ("nvidia-tesla-a100", 2, "compute_instance")
+            upsert_lifetime(session, tenant_id, replace(from_compute, accelerator_type="", accelerator_count=0))
+            assert stored(session) == ("", 0, "compute_instance")
+            upsert_lifetime(session, tenant_id, replace(from_policy, accelerator_type="nvidia-tesla-a100", accelerator_count=1))
+            assert stored(session) == ("", 0, "compute_instance")
+            session.commit()
+    finally:
+        with Session(engine) as session:
+            tenant = session.get(Tenant, tenant_id)
+            if tenant is not None:
+                session.delete(tenant)
+                session.commit()

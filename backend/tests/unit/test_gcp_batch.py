@@ -678,3 +678,20 @@ def test_pending_attempts_keep_their_gpus_through_json() -> None:
     assert restored == attempt
     assert restored.lifetimes[0].accelerator_count == 1
 
+
+
+def test_fixture_lifetimes_read_gpus_and_leave_unlisted_ones_unobserved() -> None:
+    from rainstone.ingestion import _fixture_lifetimes
+
+    base = {
+        "provider": "gcp", "resource_key": "vm", "resource_uid": "vm",
+        "capacity_relationship": "dedicated", "timing_method": "batch_task_events",
+    }
+    attached, observed_none, unlisted = _fixture_lifetimes([
+        {**base, "accelerator_type": "nvidia-tesla-t4", "accelerator_count": 2},
+        {**base, "accelerator_type": "", "accelerator_count": 0},
+        base,
+    ])
+    assert (attached.accelerator_type, attached.accelerator_count) == ("nvidia-tesla-t4", 2)
+    assert (observed_none.accelerator_type, observed_none.accelerator_count) == ("", 0)
+    assert (unlisted.accelerator_type, unlisted.accelerator_count) == (None, None)

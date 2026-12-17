@@ -310,8 +310,9 @@ def completed_batch_lifetimes(
         complete.setdefault(source_id, []).append(NormalizedLifetime(
             **{name: getattr(lifetime, name) for name in (
                 "provider", "resource_key", "resource_uid", "capacity_relationship", "timing_method",
-                "project", "zone", "region", "machine_type", "purchase_model", "observed_start",
-                "observed_end", "requested_vcpu", "requested_memory_mib",
+                "project", "zone", "region", "machine_type", "purchase_model", "accelerator_type",
+                "accelerator_count", "observed_start", "observed_end", "requested_vcpu",
+                "requested_memory_mib",
             )}, facts=dict(facts),
         ))
     return {source_id: tuple(items) for source_id, items in complete.items()}
