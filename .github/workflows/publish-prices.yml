@@ -1,11 +1,13 @@
 name: Publish GCP pricing catalog
 
-# Monthly, plus a manual button for the maintainer. Never triggered by push or
-# pull_request, so a PR run never sees the secrets below: those only exist in
-# the protected `gcp-pricing-publisher` environment this workflow declares.
+# Daily, because Spot prices can change daily, plus a manual button for the
+# maintainer. A run that changes no price publishes nothing. Never triggered by
+# push or pull_request, so a PR run never sees the secrets below: those only
+# exist in the protected `gcp-pricing-publisher` environment this workflow
+# declares.
 on:
   schedule:
-    - cron: "17 6 1 * *"
+    - cron: "17 6 * * *"
   workflow_dispatch: {}
 
 concurrency:
@@ -33,6 +35,7 @@ jobs:
       RAINSTONE_AUTH_MODE: development
       RAINSTONE_DEMO_DATA: "true"
     outputs:
+      changed: ${{ steps.publish.outputs.changed }}
       catalog_id: ${{ steps.publish.outputs.catalog_id }}
     steps:
       - uses: actions/checkout@v4
@@ -54,15 +57,23 @@ jobs:
           CATALOG_FEED_URL: ${{ vars.CATALOG_FEED_URL }}
         run: |
           set -euo pipefail
-          default_feed="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/gcp/latest.json"
+          # github.event.repository is not set on scheduled runs.
+          default_feed="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/gcp/latest.json"
           python scripts/publish_gcp_catalog.py \
             --key-id "${{ vars.CATALOG_KEY_ID }}" \
             --output-dir gcp-catalog-output \
             --previous-catalog "${CATALOG_FEED_URL:-$default_feed}"
-          catalog_id=$(python -c "import json; print(json.load(open('gcp-catalog-output/gcp/latest.json'))['catalog_id'])")
-          echo "catalog_id=$catalog_id" >> "$GITHUB_OUTPUT"
+          # The publisher writes nothing when no price changed.
+          if [ -f gcp-catalog-output/gcp/latest.json ]; then
+            catalog_id=$(python -c "import json; print(json.load(open('gcp-catalog-output/gcp/latest.json'))['catalog_id'])")
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "catalog_id=$catalog_id" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Verify the freshly signed catalog against the bundled public key
+        if: steps.publish.outputs.changed == 'true'
         run: |
           python scripts/verify_published_catalog.py \
             gcp-catalog-output/gcp/latest.json \
@@ -70,6 +81,7 @@ jobs:
             --public-key "${{ vars.CATALOG_PUBLIC_KEY }}"
 
       - name: Sync the pricing archive branch
+        if: steps.publish.outputs.changed == 'true'
         run: |
           set -euo pipefail
           git config user.name "rainstone-pricing-bot"
@@ -92,17 +104,24 @@ jobs:
             git commit -m "Publish GCP pricing snapshot ${{ steps.publish.outputs.catalog_id }}"
             git push origin HEAD:gcp-pricing-archive
           fi
+          # GitHub Pages sites are limited to 1 GB.
+          archive_mb=$(du -sm gcp | cut -f1)
+          if [ "$archive_mb" -gt 750 ]; then
+            echo "::warning::The pricing archive's gcp/ tree is ${archive_mb} MB, past 750 MB of the 1 GB GitHub Pages limit."
+          fi
 
   deploy:
     # A separate job and a separate, GitHub-managed `github-pages` environment:
     # the publisher's provider/signing secrets never need to exist here.
     needs: publish
+    if: needs.publish.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     permissions:
+      contents: read
       pages: write
       id-token: write
     steps:

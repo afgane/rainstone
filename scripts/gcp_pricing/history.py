@@ -26,6 +26,7 @@ from gcp_pricing.mapping import (
     ComponentRates,
     MappingError,
     PricePoint,
+    PriceTable,
     info_rate,
 )
 
@@ -100,19 +101,22 @@ def _in_effect_since(
 
 
 def date_from_history(
-    region_rates: dict[tuple[str, str], ComponentRates],
+    table: PriceTable,
     list_month: ListSkus,
     *,
     now: datetime,
     months: int = DEFAULT_HISTORY_MONTHS,
-) -> tuple[dict[tuple[str, str], ComponentRates], list[str]]:
-    """Replace each component's read-day date with when its price took effect.
+) -> tuple[PriceTable, list[str]]:
+    """Replace each price point's read-day date with when its price took effect.
 
-    Returns the redated rates and a list of problems: a month that could not
-    be read is reported, and every price keeps the date it was verified to.
-    A price with no verifiable history keeps the listing's own date.
+    Covers machine components and attached GPUs alike: a configuration is
+    dated by its latest component, so one undated component would date it
+    from the read day. Returns the redated table and a list of problems: a
+    month that could not be read is reported, and every price keeps the date
+    it was verified to. A price with no verifiable history keeps the
+    listing's own date.
     """
-    wanted = {point.sku_id for rates in region_rates.values() for point in rates.points()}
+    wanted = {point.sku_id for point in table.points()}
     windows = list(months_back(now, months))
     listings: list[dict[str, dict] | None] = []
     problems: list[str] = []
@@ -131,12 +135,13 @@ def date_from_history(
             return point
         return replace(point, effective_time=since.isoformat().replace("+00:00", "Z"))
 
-    redated = {
+    machines = {
         key: ComponentRates(
             cpu=redate(rates.cpu, "cpu"),
             ram=redate(rates.ram, "ram"),
             gpu=redate(rates.gpu, "gpu") if rates.gpu is not None else None,
         )
-        for key, rates in region_rates.items()
+        for key, rates in table.machines.items()
     }
-    return redated, problems
+    gpus = {key: redate(point, "gpu") for key, point in table.gpus.items()}
+    return PriceTable(machines=machines, gpus=gpus), problems

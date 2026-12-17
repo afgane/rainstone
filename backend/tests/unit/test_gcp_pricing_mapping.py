@@ -1,5 +1,6 @@
-"""SKU selection and normalization: family/component matching, unit conversion,
-ambiguity handling, and rejection of lookalike or malformed SKUs.
+"""SKU selection and normalization: purchase model, family, GPU and component
+matching, unit conversion, ambiguity handling, and rejection of lookalike or
+malformed SKUs.
 """
 
 from datetime import UTC, datetime
@@ -7,13 +8,15 @@ from decimal import Decimal
 
 import pytest
 from gcp_pricing.mapping import (
+    SKU_PATTERNS,
     ComponentRates,
     MappingError,
     PricePoint,
     build_region_rates,
     classify_sku,
+    configuration_components,
+    configuration_hourly_rate,
     price_point,
-    shape_hourly_rate,
 )
 from gcp_pricing.shapes import MachineShape, ShapeGpu
 
@@ -54,56 +57,121 @@ def sku(
     }
 
 
-def test_n2_core_and_ram_are_classified() -> None:
-    assert classify_sku(sku("A", "N2 Instance Core running in Americas")) == ("n2", "cpu")
-    assert classify_sku(sku("B", "N2 Instance Ram running in Americas")) == ("n2", "ram")
+# Live descriptions, checked against the Cloud Billing Catalog.
+CLASSIFIED = [
+    ("T2D AMD Instance Core running in Americas", "OnDemand", ("on_demand", "t2d", "cpu")),
+    ("T2D AMD Instance Ram running in Virginia", "OnDemand", ("on_demand", "t2d", "ram")),
+    ("N2 Instance Core running in Americas", "OnDemand", ("on_demand", "n2", "cpu")),
+    ("N2 Instance Ram running in Americas", "OnDemand", ("on_demand", "n2", "ram")),
+    ("G2 Instance Core running in Americas", "OnDemand", ("on_demand", "g2", "cpu")),
+    ("A2 Instance Ram running in Virginia", "OnDemand", ("on_demand", "a2", "ram")),
+    ("N1 Predefined Instance Core running in Americas", "OnDemand", ("on_demand", "n1", "cpu")),
+    ("N1 Predefined Instance Ram running in Virginia", "OnDemand", ("on_demand", "n1", "ram")),
+    ("Nvidia L4 GPU running in Americas", "OnDemand", ("on_demand", "nvidia-l4", "gpu")),
+    ("NVIDIA L4 GPU running in Virginia", "OnDemand", ("on_demand", "nvidia-l4", "gpu")),
+    ("Nvidia Tesla A100 GPU running in Americas", "OnDemand", ("on_demand", "nvidia-tesla-a100", "gpu")),
+    ("Nvidia Tesla T4 GPU running in Virginia", "OnDemand", ("on_demand", "nvidia-tesla-t4", "gpu")),
+    ("Spot Preemptible T2D AMD Instance Core running in Americas", "Preemptible", ("spot", "t2d", "cpu")),
+    ("Spot Preemptible N2 Instance Ram running in Virginia", "Preemptible", ("spot", "n2", "ram")),
+    ("Spot Preemptible G2 Instance Core running in Americas", "Preemptible", ("spot", "g2", "cpu")),
+    ("Spot Preemptible A2 Instance Ram running in Americas", "Preemptible", ("spot", "a2", "ram")),
+    ("Spot Preemptible N1 Predefined Instance Core running in Virginia", "Preemptible", ("spot", "n1", "cpu")),
+    (
+        "Nvidia L4 GPU attached to Spot Preemptible VMs running in Americas",
+        "Preemptible",
+        ("spot", "nvidia-l4", "gpu"),
+    ),
+    (
+        "Nvidia Tesla A100 GPU attached to Spot Preemptible VMs running in Virginia",
+        "Preemptible",
+        ("spot", "nvidia-tesla-a100", "gpu"),
+    ),
+    (
+        "Nvidia Tesla T4 GPU attached to Spot Preemptible VMs running in Americas",
+        "Preemptible",
+        ("spot", "nvidia-tesla-t4", "gpu"),
+    ),
+    ("DWS Defined Duration G2 Core running in Americas", "OnDemand", ("flex_start", "g2", "cpu")),
+    ("DWS Defined Duration A2 Ram running in Virginia", "OnDemand", ("flex_start", "a2", "ram")),
+    ("DWS Defined Duration N1 Predefined Core running in Americas", "OnDemand", ("flex_start", "n1", "cpu")),
+    (
+        "Nvidia L4 GPU attached to DWS Defined Duration VMs running in Virginia",
+        "OnDemand",
+        ("flex_start", "nvidia-l4", "gpu"),
+    ),
+    (
+        "Nvidia Tesla A100 GPU attached to DWS Defined Duration VMs running in Americas",
+        "OnDemand",
+        ("flex_start", "nvidia-tesla-a100", "gpu"),
+    ),
+    (
+        "Nvidia Tesla T4 GPU attached to DWS Defined Duration VMs running in Americas",
+        "OnDemand",
+        ("flex_start", "nvidia-tesla-t4", "gpu"),
+    ),
+]
 
 
-def test_t2d_core_and_ram_are_classified() -> None:
-    assert classify_sku(sku("A", "T2D AMD Instance Core running in Americas")) == ("t2d", "cpu")
-    assert classify_sku(sku("B", "T2D AMD Instance Ram running in Americas")) == ("t2d", "ram")
+@pytest.mark.parametrize(("description", "usage_type", "expected"), CLASSIFIED)
+def test_each_purchase_model_family_and_gpu_is_classified(description, usage_type, expected) -> None:
+    assert classify_sku(sku("X", description, usage_type=usage_type)) == expected
 
 
-def test_g2_core_ram_and_its_l4_gpu_are_classified() -> None:
-    assert classify_sku(sku("A", "G2 Instance Core running in Americas")) == ("g2", "cpu")
-    assert classify_sku(sku("B", "G2 Instance Ram running in Americas")) == ("g2", "ram")
-    assert classify_sku(sku("C", "Nvidia L4 GPU running in Americas")) == ("g2", "gpu")
-    assert classify_sku(sku("D", "NVIDIA L4 GPU running in Virginia")) == ("g2", "gpu")
+def test_there_is_no_flex_start_pattern_for_t2d_or_n2() -> None:
+    """Google has no DWS SKUs for them; Galaxy gives CPU jobs standard VMs."""
+    assert {kind for model, kind, _component in SKU_PATTERNS if model == "flex_start"} == {
+        "g2", "a2", "n1", "nvidia-l4", "nvidia-tesla-a100", "nvidia-tesla-t4"
+    }
 
 
 @pytest.mark.parametrize(
-    "description",
+    ("description", "usage_type"),
     [
-        "Nvidia L4 GPU Virtual Workstation running in Americas",
-        "Spot Preemptible Nvidia L4 GPU running in Americas",
-        "Nvidia Tesla T4 GPU running in Americas",
-        "Commitment v1: Nvidia L4 GPU running in Americas",
-        "G2 Custom Instance Core running in Americas",
+        ("Nvidia L4 GPU Virtual Workstation running in Americas", "OnDemand"),
+        ("Spot Preemptible Nvidia L4 GPU running in Americas", "OnDemand"),
+        ("Commitment v1: Nvidia L4 GPU running in Americas", "OnDemand"),
+        ("G2 Custom Instance Core running in Americas", "OnDemand"),
+        ("Spot Preemptible G2 Custom Instance Core running in Americas", "Preemptible"),
+        ("DWS Defined Duration G2 Custom Core running in Americas", "OnDemand"),
+        ("N2D AMD Instance Core running in Americas", "OnDemand"),
+        ("N2 Custom Instance Core running in Americas", "OnDemand"),
+        ("T2A Instance Core running in Americas", "OnDemand"),
+        ("Commitment v1: N2 Predefined Instance Core", "OnDemand"),
+        ("Sole Tenancy N2 Instance Core running in Americas", "OnDemand"),
+        ("Premium N2 Instance Core running in Americas", "OnDemand"),
+        ("N1 Custom Instance Core running in Americas", "OnDemand"),
+        ("Nvidia Tesla A100 80GB GPU running in Americas", "OnDemand"),
+        ("Nvidia Tesla A100 80GB GPU attached to Spot Preemptible VMs running in Americas", "Preemptible"),
+        ("Nvidia Tesla A100 80GB GPU attached to DWS Defined Duration VMs running in Americas", "OnDemand"),
+        ("Reserved Nvidia Tesla A100 GPU in Americas", "OnDemand"),
+        ("DWS Calendar Mode A2 Instance Core running in Americas", "OnDemand"),
+        ("DWS Calendar Mode G2 Core running in Americas", "OnDemand"),
+        ("Nvidia Tesla T4 Virtual Workstation GPU running in Americas", "OnDemand"),
+        (
+            "Nvidia Tesla T4 Virtual Workstation GPU attached to Spot Preemptible VMs running in Americas",
+            "Preemptible",
+        ),
+        # Legacy preemptible VMs, not Spot: Galaxy never asks for them.
+        ("Preemptible N1 Predefined Instance Core running in Americas", "Preemptible"),
+        ("Preemptible Nvidia Tesla T4 GPU running in Americas", "Preemptible"),
     ],
 )
-def test_gpu_lookalikes_are_never_classified_as_g2(description: str) -> None:
-    assert classify_sku(sku("X", description)) is None
+def test_lookalikes_are_never_classified(description: str, usage_type: str) -> None:
+    assert classify_sku(sku("X", description, usage_type=usage_type)) is None
 
 
 @pytest.mark.parametrize(
-    "description",
+    ("description", "usage_type"),
     [
-        "N2D AMD Instance Core running in Americas",
-        "N2 Custom Instance Core running in Americas",
-        "T2A Instance Core running in Americas",
-        "Spot Preemptible N2 Instance Core running in Americas",
-        "Commitment v1: N2 Predefined Instance Core",
-        "Sole Tenancy N2 Instance Core running in Americas",
-        "Premium N2 Instance Core running in Americas",
+        # A purchase model's SKU billed under another model's usage type.
+        ("N2 Instance Core running in Americas", "Preemptible"),
+        ("Spot Preemptible N2 Instance Core running in Americas", "OnDemand"),
+        ("DWS Defined Duration G2 Core running in Americas", "Preemptible"),
+        ("Nvidia Tesla T4 GPU attached to Spot Preemptible VMs running in Americas", "OnDemand"),
     ],
 )
-def test_lookalikes_are_never_classified_as_n2_or_t2d(description: str) -> None:
-    assert classify_sku(sku("X", description)) is None
-
-
-def test_preemptible_usage_type_is_excluded_even_with_a_matching_description() -> None:
-    candidate = sku("X", "N2 Instance Core running in Americas", usage_type="Preemptible")
-    assert classify_sku(candidate) is None
+def test_a_sku_under_the_wrong_usage_type_is_excluded(description: str, usage_type: str) -> None:
+    assert classify_sku(sku("X", description, usage_type=usage_type)) is None
 
 
 def test_non_compute_resource_family_is_excluded() -> None:
@@ -186,7 +254,7 @@ def test_the_latest_applicable_price_wins_over_an_older_one() -> None:
     assert point.effective_time == "2026-01-01T00:00:00Z"
 
 
-def test_region_rates_pair_cpu_and_ram_by_family_and_region() -> None:
+def test_region_rates_pair_cpu_and_ram_by_family_model_and_region() -> None:
     skus = [
         sku("cpu-n2", "N2 Instance Core running in Americas", regions=["us-central1", "us-east4"]),
         sku(
@@ -196,12 +264,23 @@ def test_region_rates_pair_cpu_and_ram_by_family_and_region() -> None:
             nanos=4_237_000,
             usage_unit="GiBy.h",
         ),
+        sku("cpu-n2-spot", "Spot Preemptible N2 Instance Core running in Americas", usage_type="Preemptible"),
+        sku(
+            "ram-n2-spot",
+            "Spot Preemptible N2 Instance Ram running in Americas",
+            usage_type="Preemptible",
+            usage_unit="GiBy.h",
+        ),
     ]
-    region_rates, problems = build_region_rates(skus, now=NOW)
+    table, problems = build_region_rates(skus, now=NOW)
     assert problems == []
-    assert set(region_rates) == {("n2", "us-central1"), ("n2", "us-east4")}
-    assert region_rates[("n2", "us-central1")].cpu.sku_id == "cpu-n2"
-    assert region_rates[("n2", "us-central1")].ram.sku_id == "ram-n2"
+    assert set(table.machines) == {
+        ("n2", "on_demand", "us-central1"),
+        ("n2", "on_demand", "us-east4"),
+        ("n2", "spot", "us-central1"),
+    }
+    assert table.machines[("n2", "on_demand", "us-central1")].cpu.sku_id == "cpu-n2"
+    assert table.machines[("n2", "spot", "us-central1")].ram.sku_id == "ram-n2-spot"
 
 
 def test_a_missing_ram_pair_blocks_that_family_region_but_not_others() -> None:
@@ -217,10 +296,10 @@ def test_a_missing_ram_pair_blocks_that_family_region_but_not_others() -> None:
             usage_unit="GiBy.h",
         ),
     ]
-    region_rates, problems = build_region_rates(skus, now=NOW)
-    assert ("n2", "us-central1") not in region_rates
-    assert ("t2d", "us-central1") in region_rates
-    assert any("n2 in us-central1 is missing its ram rate" in problem for problem in problems)
+    table, problems = build_region_rates(skus, now=NOW)
+    assert ("n2", "on_demand", "us-central1") not in table.machines
+    assert ("t2d", "on_demand", "us-central1") in table.machines
+    assert any("n2 on_demand in us-central1 is missing its ram rate" in problem for problem in problems)
 
 
 def test_duplicate_candidate_skus_for_the_same_family_region_are_ambiguous() -> None:
@@ -228,9 +307,19 @@ def test_duplicate_candidate_skus_for_the_same_family_region_are_ambiguous() -> 
         sku("cpu-n2-a", "N2 Instance Core running in Americas", regions=["us-central1"]),
         sku("cpu-n2-b", "N2 Instance Core running in Americas", regions=["us-central1"]),
     ]
-    region_rates, problems = build_region_rates(skus, now=NOW)
-    assert region_rates == {}
-    assert any("candidate cpu SKUs" in problem for problem in problems)
+    table, problems = build_region_rates(skus, now=NOW)
+    assert table.machines == {}
+    assert any("candidate cpu SKUs for n2 on_demand in us-central1" in problem for problem in problems)
+
+
+def test_an_ambiguous_attached_gpu_is_reported_and_not_priced() -> None:
+    skus = [
+        sku("t4-a", "Nvidia Tesla T4 GPU running in Americas"),
+        sku("t4-b", "Nvidia Tesla T4 GPU running in Americas"),
+    ]
+    table, problems = build_region_rates(skus, now=NOW)
+    assert table.gpus == {}
+    assert any("candidate gpu SKUs for nvidia-tesla-t4 on_demand in us-central1" in problem for problem in problems)
 
 
 def test_no_cross_region_fallback_when_a_region_has_no_candidate_sku() -> None:
@@ -244,8 +333,8 @@ def test_no_cross_region_fallback_when_a_region_has_no_candidate_sku() -> None:
             usage_unit="GiBy.h",
         ),
     ]
-    region_rates, _problems = build_region_rates(skus, now=NOW)
-    assert "us-east4" not in {region for _family, region in region_rates}
+    table, _problems = build_region_rates(skus, now=NOW)
+    assert "us-east4" not in {region for _family, _model, region in table.machines}
 
 
 def _g2_skus(regions: list[str], *, with_gpu: bool = True) -> list[dict]:
@@ -259,19 +348,35 @@ def _g2_skus(regions: list[str], *, with_gpu: bool = True) -> list[dict]:
 
 
 def test_g2_rates_carry_its_gpu() -> None:
-    region_rates, problems = build_region_rates(_g2_skus(["us-central1"]), now=NOW)
+    table, problems = build_region_rates(_g2_skus(["us-central1"]), now=NOW)
     assert problems == []
-    rates = region_rates[("g2", "us-central1")]
+    rates = table.machines[("g2", "on_demand", "us-central1")]
     assert rates.gpu is not None
     assert rates.gpu.sku_id == "gpu-l4"
     assert rates.gpu.rate_per_unit == Decimal("0.56004")
 
 
+def test_a_bundled_gpu_is_not_offered_for_attaching() -> None:
+    table, _problems = build_region_rates(_g2_skus(["us-central1"]), now=NOW)
+    assert table.gpus == {}
+
+
 def test_g2_without_a_gpu_rate_is_not_priced_at_all() -> None:
     """A G2 rate from vCPU and memory alone would understate what it cost."""
-    region_rates, problems = build_region_rates(_g2_skus(["us-central1"], with_gpu=False), now=NOW)
-    assert ("g2", "us-central1") not in region_rates
-    assert any("g2 in us-central1 is missing its gpu rate" in problem for problem in problems)
+    table, problems = build_region_rates(_g2_skus(["us-central1"], with_gpu=False), now=NOW)
+    assert ("g2", "on_demand", "us-central1") not in table.machines
+    assert any("g2 on_demand in us-central1 is missing its gpu rate" in problem for problem in problems)
+
+
+def test_a_bundled_gpu_rate_of_another_purchase_model_is_never_used() -> None:
+    skus = [
+        sku("cpu-a2", "DWS Defined Duration A2 Core running in Virginia", regions=["us-east4"]),
+        sku("ram-a2", "DWS Defined Duration A2 Ram running in Virginia", regions=["us-east4"], usage_unit="GiBy.h"),
+        sku("a100", "Nvidia Tesla A100 GPU running in Virginia", regions=["us-east4"]),
+    ]
+    table, problems = build_region_rates(skus, now=NOW)
+    assert ("a2", "flex_start", "us-east4") not in table.machines
+    assert problems == ["a2 flex_start in us-east4 is missing its gpu rate"]
 
 
 def test_a_gpu_with_the_wrong_usage_unit_is_rejected() -> None:
@@ -280,19 +385,21 @@ def test_a_gpu_with_the_wrong_usage_unit_is_rejected() -> None:
         price_point(candidate, "gpu", now=NOW)
 
 
-def test_regions_outside_the_us_are_not_priced_or_reported() -> None:
+def test_regions_outside_the_priced_list_are_not_priced_or_reported() -> None:
     skus = [
-        sku("cpu-n2", "N2 Instance Core running in Americas", regions=["us-east1", "southamerica-east1"]),
+        sku("cpu-n2", "N2 Instance Core running in Americas", regions=["us-east1", "us-east4", "southamerica-east1"]),
         sku(
             "ram-n2",
             "N2 Instance Ram running in Americas",
-            regions=["us-east1", "northamerica-northeast1"],
+            regions=["us-east1", "us-east4", "northamerica-northeast1"],
             nanos=4_237_000,
             usage_unit="GiBy.h",
         ),
+        sku("t4", "Nvidia Tesla T4 GPU running in Americas", regions=["us-west1"]),
     ]
-    region_rates, problems = build_region_rates(skus, now=NOW)
-    assert set(region_rates) == {("n2", "us-east1")}
+    table, problems = build_region_rates(skus, now=NOW)
+    assert set(table.machines) == {("n2", "on_demand", "us-east4")}
+    assert table.gpus == {}
     assert problems == []
 
 
@@ -306,7 +413,20 @@ def test_a_gpu_machine_adds_each_of_its_gpus_to_the_rate() -> None:
     )
     rates = ComponentRates(_point("0.024988", "h"), _point("0.002928", "GiBy.h"), _point("0.56004", "h"))
     # 24 * 0.024988 + 96 * 0.002928 + 2 * 0.56004
-    assert shape_hourly_rate(shape, rates) == Decimal("2.00088")
+    assert configuration_hourly_rate(configuration_components(shape, rates)) == Decimal("2.00088")
+
+
+def test_attached_gpus_add_their_count_times_their_rate() -> None:
+    shape = MachineShape("n1-standard-4", "n1", "standard", 4, Decimal("15"), "https://example.invalid")
+    rates = ComponentRates(_point("0.031611", "h"), _point("0.004237", "GiBy.h"))
+    components = configuration_components(shape, rates, (_point("0.35", "h"), 2))
+    assert [(role, quantity) for role, _price, quantity in components] == [
+        ("cpu", Decimal(4)),
+        ("ram", Decimal(15)),
+        ("gpu", Decimal(2)),
+    ]
+    # 4 * 0.031611 + 15 * 0.004237 + 2 * 0.35
+    assert configuration_hourly_rate(components) == Decimal("0.889999")
 
 
 def test_a_gpu_machine_without_a_gpu_rate_fails_rather_than_underprices() -> None:
@@ -315,4 +435,4 @@ def test_a_gpu_machine_without_a_gpu_rate_fails_rather_than_underprices() -> Non
     )
     rates = ComponentRates(_point("0.024988", "h"), _point("0.002928", "GiBy.h"))
     with pytest.raises(MappingError, match="no GPU rate"):
-        shape_hourly_rate(shape, rates)
+        configuration_components(shape, rates)
