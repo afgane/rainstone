@@ -33,6 +33,7 @@ from rainstone.adapters.contracts import (
     NormalizedSegment,
     ObservationBatch,
 )
+from rainstone.machine_shapes import bundled_accelerator
 from rainstone.models import CapacityRelationship
 
 logger = logging.getLogger("rainstone.adapters.gcp_batch")
@@ -56,6 +57,11 @@ class CloudAccessDenied(RuntimeError):
         super().__init__(f"{operation} was denied{': ' + detail if detail else ''}")
         self.operation = operation
 ATTEMPT_REFERENCE = re.compile(r"Attempt (?P<ordinal>\d+) failed")
+COMPUTE_SOURCE = "compute_instance"
+POLICY_SOURCE = "batch_allocation_policy"
+
+# GPUs on a VM as (type, count) pairs, one per type, sorted by type.
+Accelerators = tuple[tuple[str, int], ...]
 
 
 def catalog_purchase_model(value: str | None) -> str | None:
@@ -69,9 +75,14 @@ def catalog_purchase_model(value: str | None) -> str | None:
     at an on-demand rate it may not deserve.
     """
     normalized = (value or "").strip().lower()
-    if not normalized:
+    if not normalized or normalized == "provisioning_model_unspecified":
         return None
-    return {"standard": "on_demand", "preemptible": "spot"}.get(normalized, normalized)
+    return {
+        "standard": "on_demand",
+        "preemptible": "spot",
+        "spot": "spot",
+        "flex_start": "flex_start",
+    }.get(normalized, normalized)
 
 
 def provider_time(value: str | None) -> datetime | None:
@@ -107,8 +118,10 @@ class InstanceObservation:
     stopped_at: datetime | None = None
     machine_type: str | None = None
     purchase_model: str | None = None
+    # None when the GPUs could not be read; () when the VM has none.
+    accelerators: Accelerators | None = None
     labels: dict = field(default_factory=dict)
-    source: str = "compute_instance"
+    source: str = COMPUTE_SOURCE
 
 
 class GcpClient(Protocol):
@@ -436,9 +449,38 @@ def parse_task_attempts(task: dict) -> list[TaskAttempt]:
     return attempts
 
 
+def _summed_accelerators(entries: Any, type_field: str, count_field: str) -> Accelerators | None:
+    """GPUs per type, or None when any entry cannot be read.
+
+    An entry without a usable count gives no evidence: reading it as "no GPU"
+    would price the VM without GPUs it may carry.
+    """
+    if entries is None:
+        return ()
+    if not isinstance(entries, list):
+        return None
+    totals: dict[str, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        # Compute names the type by URL; Batch by its bare name.
+        accelerator_type = str(entry.get(type_field) or "").rsplit("/", 1)[-1]
+        try:
+            count = int(entry.get(count_field))
+        except (TypeError, ValueError):
+            return None
+        if not accelerator_type or count <= 0:
+            return None
+        totals[accelerator_type] = totals.get(accelerator_type, 0) + count
+    return tuple(sorted(totals.items()))
+
+
 def _instance_from_compute(payload: dict, project: str) -> InstanceObservation:
-    scheduling = payload.get("scheduling", {})
+    scheduling = payload.get("scheduling", {}) or {}
     zone = (payload.get("zone") or "").rsplit("/", 1)[-1]
+    purchase_model = catalog_purchase_model(scheduling.get("provisioningModel"))
+    if purchase_model is None and scheduling.get("preemptible") is True:
+        purchase_model = "spot"
     return InstanceObservation(
         instance_id=str(payload["id"]),
         zone=zone,
@@ -447,9 +489,12 @@ def _instance_from_compute(payload: dict, project: str) -> InstanceObservation:
         started_at=provider_time(payload.get("lastStartTimestamp")),
         stopped_at=provider_time(payload.get("lastStopTimestamp")),
         machine_type=(payload.get("machineType") or "").rsplit("/", 1)[-1] or None,
-        purchase_model=catalog_purchase_model(scheduling.get("provisioningModel")),
+        purchase_model=purchase_model,
+        accelerators=_summed_accelerators(
+            payload.get("guestAccelerators"), "acceleratorType", "acceleratorCount"
+        ),
         labels=payload.get("labels", {}) or {},
-        source="compute_instance",
+        source=COMPUTE_SOURCE,
     )
 
 
@@ -474,21 +519,60 @@ def _lifecycle_bounds(entries: Sequence[dict]) -> dict:
     }
 
 
-def _machine_shape(job: dict) -> tuple[str | None, str | None]:
+@dataclass(frozen=True)
+class BatchShape:
+    """What a Batch job says about the VMs it runs on."""
+
+    machine_type: str | None = None
+    purchase_model: str | None = None
+    # From the allocation policy only, since task-group instance status does
+    # not list GPUs; None when no policy was read.
+    accelerators: Accelerators | None = None
+    # Whether Batch described the VMs at all, by status or by policy.
+    reported: bool = False
+
+
+def _machine_shape(job: dict) -> BatchShape:
+    machine_type = purchase_model = None
+    reported = False
     groups = (job.get("status", {}).get("taskGroups") or {}).values()
     for group in groups:
         for instance in group.get("instances", []) or []:
-            machine = instance.get("machineType")
-            model = catalog_purchase_model(instance.get("provisioningModel"))
-            if machine:
-                return machine, model
-    for policy in job.get("instances_policy") or job.get("allocationPolicy", {}).get(
-        "instances", []
-    ):
-        shape = policy.get("policy", {})
-        if shape.get("machineType"):
-            return shape["machineType"], catalog_purchase_model(shape.get("provisioningModel"))
-    return None, None
+            if instance.get("machineType"):
+                machine_type = instance["machineType"]
+                purchase_model = catalog_purchase_model(instance.get("provisioningModel"))
+                reported = True
+                break
+        if reported:
+            break
+    entries = job.get("instances_policy") or (job.get("allocationPolicy") or {}).get("instances") or []
+    # An entry naming an instanceTemplate instead of a policy says nothing
+    # about machine type or GPUs.
+    policies = [entry["policy"] for entry in entries if isinstance(entry.get("policy"), dict)]
+    accelerators = None
+    if policies:
+        policy = next((item for item in policies if item.get("machineType")), policies[0])
+        machine_type = machine_type or policy.get("machineType")
+        purchase_model = purchase_model or catalog_purchase_model(policy.get("provisioningModel"))
+        accelerators = _summed_accelerators(policy.get("accelerators"), "type", "count")
+        reported = True
+    return BatchShape(machine_type, purchase_model, accelerators, reported)
+
+
+def _attached_accelerators(
+    accelerators: Accelerators | None, machine_type: str | None
+) -> tuple[str, int] | None:
+    """The GPUs attached beyond the machine type's own; ('', 0) for none, None if unknown.
+
+    G2 and A2 prices already include their GPUs, which Compute may still list.
+    Any other combination is kept as observed, so it finds no price rather
+    than an understated one.
+    """
+    if accelerators is None or len(accelerators) > 1:
+        return None
+    if not accelerators or accelerators[0] == bundled_accelerator(machine_type):
+        return "", 0
+    return accelerators[0]
 
 
 def _requested_resources(job: dict) -> tuple[Decimal | None, Decimal | None]:
@@ -522,7 +606,7 @@ def normalize_batch_job(
     source_id = job_source_id or (str(labeled) if labeled else None)
     if not source_id:
         return []
-    machine_type, purchase_model = _machine_shape(job)
+    shape = _machine_shape(job)
     vcpu, memory = _requested_resources(job)
     instances = instances or {}
     lifecycles = lifecycles or {}
@@ -534,8 +618,7 @@ def normalize_batch_job(
                 job=job,
                 project=project,
                 location=location,
-                machine_type=machine_type,
-                purchase_model=purchase_model,
+                shape=shape,
                 vcpu=vcpu,
                 memory=memory,
                 instance=instances.get(parsed.instance_id or ""),
@@ -575,8 +658,7 @@ def _lifetime_for(
     job: dict,
     project: str,
     location: str,
-    machine_type: str | None,
-    purchase_model: str | None,
+    shape: BatchShape,
     vcpu: Decimal | None,
     memory: Decimal | None,
     instance: InstanceObservation | None,
@@ -613,6 +695,24 @@ def _lifetime_for(
         start = parsed.assigned_at or parsed.started_at
         end = end or parsed.finished_at
         facts["missing_provisioning_overhead"] = True
+    machine_type = (instance.machine_type if instance else None) or shape.machine_type
+    # Compute describes the VM itself and is preferred while it exists.
+    accelerators, source = (
+        (instance.accelerators, COMPUTE_SOURCE) if instance else (shape.accelerators, POLICY_SOURCE)
+    )
+    attached = _attached_accelerators(accelerators, machine_type)
+    if attached is not None:
+        facts["accelerator_source"] = source
+    elif accelerators:
+        facts["mixed_accelerators"] = dict(accelerators)
+    # Batch's own default is standard, so a shape it reported without a model
+    # is on-demand. Without any shape the model is unknown, not on-demand: a
+    # Spot or flex-start VM must not be charged at the on-demand rate.
+    purchase_model = (
+        (instance.purchase_model if instance else None)
+        or shape.purchase_model
+        or ("on_demand" if shape.reported else None)
+    )
     segments = (
         NormalizedSegment(
             source_segment_id="lifetime",
@@ -633,8 +733,10 @@ def _lifetime_for(
         project=project,
         zone=zone,
         region=location,
-        machine_type=(instance.machine_type if instance else None) or machine_type,
-        purchase_model=(instance.purchase_model if instance else None) or purchase_model or "on_demand",
+        machine_type=machine_type,
+        purchase_model=purchase_model,
+        accelerator_type=attached[0] if attached is not None else None,
+        accelerator_count=attached[1] if attached is not None else None,
         observed_start=start,
         observed_end=end,
         requested_vcpu=vcpu,
