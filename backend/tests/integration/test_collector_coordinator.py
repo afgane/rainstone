@@ -172,6 +172,23 @@ def test_reused_complete_lifetimes_keep_their_gpus(coordinator):
         assert complete[0].facts["accelerator_source"] == "compute_instance"
 
 
+def test_an_n1_vm_without_recorded_gpus_is_read_again(coordinator):
+    coordinator.apply_deliveries(deliveries())
+    with Session(engine) as session:
+        lifetime = session.scalar(select(ResourceLifetime).where(ResourceLifetime.tenant_id == coordinator.tenant_id))
+        lifetime.timing_method = "compute_instance_timestamps"
+        lifetime.observed_start = STAMP
+        lifetime.observed_end = STAMP.replace(hour=1)
+        lifetime.facts = {"missing_provisioning_overhead": False}
+        lifetime.machine_type = "n1-standard-4"
+        lifetime.accelerator_type = lifetime.accelerator_count = None
+        session.commit()
+        assert not completed_batch_lifetimes(session, coordinator.tenant_id, ["336"])
+        lifetime.accelerator_type, lifetime.accelerator_count = "", 0
+        session.commit()
+        assert completed_batch_lifetimes(session, coordinator.tenant_id, ["336"])["336"]
+
+
 def test_catalog_delivery_preserves_operation_name_and_uses_the_same_writer(coordinator):
     from rainstone.catalog import load_file
 
