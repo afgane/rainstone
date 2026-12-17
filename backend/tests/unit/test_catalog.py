@@ -103,7 +103,7 @@ def test_non_positive_rates_are_refused() -> None:
             "hourly_rate": "0",
         }
     ]
-    with pytest.raises(CatalogError, match="not positive"):
+    with pytest.raises(CatalogError, match="not a positive decimal"):
         validate(artifact(rates=rates), source="test")
 
 
@@ -117,3 +117,116 @@ def test_a_fetched_catalog_links_its_own_published_version() -> None:
     )
     bundled = CatalogVersion(catalog_id="bundled", source="catalog/gcp-2026-09-30.json")
     assert published_url(bundled) is None
+
+
+SKUS = {
+    "CPU-1": {"description": "N1 Predefined Instance Core running in Americas", "usage_unit": "h",
+              "unit_rate": "0.031611", "effective_time": None},
+    "RAM-1": {"description": "N1 Predefined Instance Ram running in Americas", "usage_unit": "GiBy.h",
+              "unit_rate": "0.004237", "effective_time": None},
+    "T4-1": {"description": "Nvidia Tesla T4 GPU running in Americas", "usage_unit": "h",
+             "unit_rate": "0.35", "effective_time": None},
+}
+
+
+def n1_rate(**overrides) -> dict:
+    rate = {
+        "provider": "gcp",
+        "region": "us-central1",
+        "purchase_model": "on_demand",
+        "machine_type": "n1-standard-4",
+        "accelerator_type": "nvidia-tesla-t4",
+        "accelerator_count": 1,
+        # 4 × 0.031611 + 15 × 0.004237 + 1 × 0.35
+        "hourly_rate": "0.539999",
+        "components": [
+            {"role": "cpu", "sku_id": "CPU-1", "quantity": "4"},
+            {"role": "ram", "sku_id": "RAM-1", "quantity": "15"},
+            {"role": "gpu", "sku_id": "T4-1", "quantity": "1"},
+        ],
+    }
+    rate.update(overrides)
+    return rate
+
+
+def v3(*rates: dict) -> bytes:
+    return artifact(schema_version=3, skus=SKUS, rates=list(rates))
+
+
+def test_a_v3_rate_with_attached_gpus_validates() -> None:
+    catalog = validate(v3(n1_rate()), source="test")
+    assert catalog.schema_version == 3
+    assert catalog.skus == SKUS
+
+
+def test_the_same_machine_with_and_without_gpus_are_different_prices() -> None:
+    bare = n1_rate(accelerator_type=None, accelerator_count=None, hourly_rate="0.189999",
+                   components=n1_rate()["components"][:2])
+    two = n1_rate(accelerator_count=2, hourly_rate="0.889999",
+                  components=[*n1_rate()["components"][:2], {"role": "gpu", "sku_id": "T4-1", "quantity": "2"}])
+    assert len(validate(v3(n1_rate(), bare, two), source="test").rates) == 3
+
+
+def test_gpu_type_without_a_count_is_rejected() -> None:
+    with pytest.raises(CatalogError, match="both accelerator_type and accelerator_count"):
+        validate(v3(n1_rate(accelerator_count=None)), source="test")
+
+
+def test_a_duplicate_configuration_is_rejected() -> None:
+    with pytest.raises(CatalogError, match="duplicate resolver key"):
+        validate(v3(n1_rate(), n1_rate()), source="test")
+
+
+def test_a_v3_rate_naming_an_unknown_sku_is_rejected() -> None:
+    components = [{"role": "cpu", "sku_id": "MISSING", "quantity": "4"}]
+    with pytest.raises(CatalogError, match="unknown SKU MISSING"):
+        validate(v3(n1_rate(components=components)), source="test")
+
+
+def test_a_v3_rate_its_components_do_not_add_up_to_is_rejected() -> None:
+    with pytest.raises(CatalogError, match="components add up to"):
+        validate(v3(n1_rate(hourly_rate="0.6")), source="test")
+
+
+def test_a_v3_rate_without_components_is_rejected() -> None:
+    with pytest.raises(CatalogError, match="lists no components"):
+        validate(v3(n1_rate(components=[])), source="test")
+
+
+def test_a_v2_catalog_without_components_is_still_accepted() -> None:
+    assert validate(artifact(), source="test").schema_version == 2
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-0.5", "0"])
+def test_a_rate_that_is_not_a_positive_finite_number_is_rejected(value) -> None:
+    with pytest.raises(CatalogError, match="positive decimal"):
+        validate(artifact(rates=[{**json.loads(artifact())["rates"][0], "hourly_rate": value}]), source="test")
+
+
+def test_a_negative_component_quantity_is_rejected() -> None:
+    components = [
+        {"role": "cpu", "sku_id": "CPU-1", "quantity": "4"},
+        {"role": "ram", "sku_id": "RAM-1", "quantity": "-15"},
+        {"role": "gpu", "sku_id": "T4-1", "quantity": "1"},
+    ]
+    with pytest.raises(CatalogError, match="positive decimal"):
+        validate(v3(n1_rate(components=components)), source="test")
+
+
+def test_attached_gpus_must_be_priced_by_a_gpu_component() -> None:
+    without_gpu = n1_rate(hourly_rate="0.189999", components=n1_rate()["components"][:2])
+    with pytest.raises(CatalogError, match="attaches 1 GPUs but its components price 0"):
+        validate(v3(without_gpu), source="test")
+
+
+@pytest.mark.parametrize(
+    "rate",
+    [
+        n1_rate(components=["CPU-1"]),
+        n1_rate(components=[{"role": "cpu", "sku_id": ["CPU-1"], "quantity": "4"}]),
+        n1_rate(accelerator_type=["nvidia-tesla-t4"]),
+    ],
+)
+def test_malformed_fields_are_catalog_errors_not_crashes(rate) -> None:
+    with pytest.raises(CatalogError):
+        validate(v3(rate), source="test")

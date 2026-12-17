@@ -10,10 +10,10 @@ from gcp_pricing.shapes import ShapeRegistryError, load_shapes
 REGISTRY = Path("catalog/gcp-machine-shapes.json")
 
 
-def test_the_registry_has_exactly_the_45_verified_shapes() -> None:
+def test_the_registry_has_exactly_the_72_verified_shapes() -> None:
     shapes = load_shapes(REGISTRY)
-    assert len(shapes) == 45
-    assert len({shape.machine_type for shape in shapes}) == 45
+    assert len(shapes) == 72
+    assert len({shape.machine_type for shape in shapes}) == 72
 
 
 def test_highcpu_memory_is_the_official_1_gib_per_vcpu_not_the_runner_heuristic() -> None:
@@ -45,12 +45,35 @@ def test_family_and_variant_vcpu_sizes_match_the_published_specification() -> No
     assert sorted(by_variant[("n2", "highmem")]) == n2_sizes
     assert sorted(by_variant[("n2", "highcpu")]) == [v for v in n2_sizes if v != 128]
     assert sorted(by_variant[("g2", "standard")]) == [4, 8, 12, 16, 24, 32, 48, 96]
+    assert sorted(by_variant[("a2", "highgpu")]) == [12, 24, 48, 96]
+    assert sorted(by_variant[("a2", "megagpu")]) == [96]
+    n1_sizes = [2, 4, 8, 16, 32, 64, 96]
+    assert sorted(by_variant[("n1", "standard")]) == [1, *n1_sizes]
+    assert sorted(by_variant[("n1", "highmem")]) == n1_sizes
+    assert sorted(by_variant[("n1", "highcpu")]) == n1_sizes
 
 
 def test_memory_per_vcpu_ratio_holds_for_every_shape() -> None:
     ratios = {"standard": Decimal("4"), "highmem": Decimal("8"), "highcpu": Decimal("1")}
+    # N1 is the older generation, with its own published ratios.
+    n1_ratios = {"standard": Decimal("3.75"), "highmem": Decimal("6.5"), "highcpu": Decimal("0.9")}
     for shape in load_shapes(REGISTRY):
-        assert shape.memory_gib == shape.vcpu * ratios[shape.variant]
+        if shape.family == "a2":
+            continue
+        expected = (n1_ratios if shape.family == "n1" else ratios)[shape.variant]
+        assert shape.memory_gib == shape.vcpu * expected
+
+
+def test_every_a2_shape_comes_with_its_published_a100_gpus_and_memory() -> None:
+    shapes = {shape.machine_type: shape for shape in load_shapes(REGISTRY) if shape.family == "a2"}
+    assert {name: (shape.vcpu, shape.memory_gib, shape.gpu.count) for name, shape in shapes.items()} == {
+        "a2-highgpu-1g": (12, 85, 1),
+        "a2-highgpu-2g": (24, 170, 2),
+        "a2-highgpu-4g": (48, 340, 4),
+        "a2-highgpu-8g": (96, 680, 8),
+        "a2-megagpu-16g": (96, 1360, 16),
+    }
+    assert {shape.gpu.model for shape in shapes.values()} == {"NVIDIA A100 40GB"}
 
 
 def test_every_g2_shape_comes_with_its_published_l4_gpu_count() -> None:
@@ -69,11 +92,11 @@ def test_every_g2_shape_comes_with_its_published_l4_gpu_count() -> None:
         "g2-standard-48": 4,
         "g2-standard-96": 8,
     }
-    assert {shape.gpu.model for shape in load_shapes(REGISTRY) if shape.gpu} == {"NVIDIA L4"}
+    assert {shape.gpu.model for shape in load_shapes(REGISTRY) if shape.family == "g2"} == {"NVIDIA L4"}
 
 
 def test_shapes_without_gpus_carry_none() -> None:
-    assert all(shape.gpu is None for shape in load_shapes(REGISTRY) if shape.family != "g2")
+    assert all(shape.gpu is None for shape in load_shapes(REGISTRY) if shape.family not in {"g2", "a2"})
 
 
 def _registry_with(tmp_path, **extra) -> Path:

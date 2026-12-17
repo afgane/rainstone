@@ -51,3 +51,38 @@ def test_the_registry_the_publisher_is_built_on_is_the_one_read(monkeypatch, tmp
         assert machine_capacity("gcp", "x-1")["memory_mib"] == "1536"
     finally:
         machine_shapes._shapes.cache_clear()
+
+
+def test_gpu_machines_name_the_gpus_they_come_with() -> None:
+    assert machine_shapes.bundled_accelerator("g2-standard-24") == ("nvidia-l4", 2)
+    assert machine_shapes.bundled_accelerator("a2-highgpu-1g") == ("nvidia-tesla-a100", 1)
+    assert machine_shapes.bundled_accelerator("a2-megagpu-16g") == ("nvidia-tesla-a100", 16)
+    assert machine_shapes.bundled_accelerator("n1-standard-4") is None
+    assert machine_shapes.bundled_accelerator(None) is None
+
+
+def test_n1_is_the_family_that_carries_attached_gpus() -> None:
+    assert machine_shapes.attached_gpu_families() == frozenset({"n1"})
+    assert machine_shapes.attached_gpu_model("nvidia-tesla-t4") == "NVIDIA T4"
+    assert machine_shapes.attached_gpu_model("nvidia-tesla-v100") is None
+
+
+def test_n1_and_a2_shapes_report_their_sizes() -> None:
+    assert machine_capacity("gcp", "n1-standard-4")["memory_mib"] == "15360"
+    assert machine_capacity("gcp", "n1-highmem-2")["memory_mib"] == "13312"
+    capacity = machine_capacity("gcp", "a2-highgpu-1g")
+    assert capacity["vcpu"] == "12"
+    assert capacity["gpu"] == {"count": "1", "model": "NVIDIA A100 40GB"}
+
+
+def test_an_unreadable_registry_does_not_claim_no_family_carries_gpus(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(get_settings(), "machine_shapes_path", tmp_path / "absent.json")
+    assert machine_shapes.attached_gpu_families() is None
+    assert machine_shapes.bundled_accelerator("g2-standard-4") is None
+
+
+def test_a_registry_without_attached_gpus_does_not_claim_none_can_carry_them(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "shapes.json"
+    path.write_text(json.dumps({"shapes": []}))
+    monkeypatch.setattr(get_settings(), "machine_shapes_path", path)
+    assert machine_shapes.attached_gpu_families() is None

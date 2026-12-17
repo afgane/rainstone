@@ -77,6 +77,22 @@ def stable_id(*parts: str) -> uuid.UUID:
     return uuid.uuid5(NAMESPACE, ":".join(parts))
 
 
+def price_id(
+    catalog_id: str, machine_type: str, region: str, purchase_model: str,
+    accelerator_type: str = "", accelerator_count: int = 0,
+) -> uuid.UUID:
+    """A price's ID within its catalog.
+
+    Attached GPUs join the ID only when there are some, so a price without
+    them keeps the ID it had before prices could carry GPUs. A deployment
+    re-reading a catalog it already holds must find those rows again.
+    """
+    parts = ["price", catalog_id, machine_type, region, purchase_model]
+    if accelerator_count:
+        parts += [accelerator_type, str(accelerator_count)]
+    return stable_id(*parts)
+
+
 def parse_time(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
 
@@ -946,8 +962,11 @@ def ingest_fixture(session: Session, path: Path) -> dict[str, int | str]:
         _set(obj, item, ("baseline_resource_ids", "assumptions", "evidence"))
 
     for item in data["prices"]:
-        item_id = stable_id(
-            "price", item["catalog_id"], item["machine_type"], item["region"], item["purchase_model"]
+        accelerator_type = item.get("accelerator_type") or ""
+        accelerator_count = int(item.get("accelerator_count") or 0)
+        item_id = price_id(
+            item["catalog_id"], item["machine_type"], item["region"], item["purchase_model"],
+            accelerator_type, accelerator_count,
         )
         obj = session.get(PriceVersion, item_id)
         if obj is None:
@@ -958,6 +977,8 @@ def ingest_fixture(session: Session, path: Path) -> dict[str, int | str]:
             item,
             ("catalog_id", "machine_type", "provider", "region", "purchase_model", "currency", "provenance"),
         )
+        obj.accelerator_type = accelerator_type
+        obj.accelerator_count = accelerator_count
         obj.hourly_rate = Decimal(item["hourly_rate"])
         obj.observed_at = parse_time(item["observed_at"])
         obj.effective_from = parse_time(item.get("effective_from"))

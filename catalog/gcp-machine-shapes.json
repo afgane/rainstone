@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Supported GCP predefined machine shapes this publisher prices, with the GPUs a shape always comes with. Pricing coverage, not a promise a shape can be launched in every zone. Reverify against the official machine specifications (each entry's source_ref) when adding shapes.",
+  "description": "Supported GCP predefined machine shapes this publisher prices, with the GPUs a shape always comes with, and the GPUs that can be attached to some families. Pricing coverage, not a promise a shape can be launched in every zone. Reverify against the official machine specifications (each entry's source_ref) when adding shapes.",
   "source": "https://docs.cloud.google.com/compute/docs/general-purpose-machines",
   "shapes": [
     {
@@ -307,7 +307,8 @@
       "memory_gib": "16",
       "gpu_count": 1,
       "gpu_model": "NVIDIA L4",
-      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines",
+      "gpu_accelerator_type": "nvidia-l4"
     },
     {
       "machine_type": "g2-standard-8",
@@ -317,7 +318,8 @@
       "memory_gib": "32",
       "gpu_count": 1,
       "gpu_model": "NVIDIA L4",
-      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines",
+      "gpu_accelerator_type": "nvidia-l4"
     },
     {
       "machine_type": "g2-standard-12",
@@ -327,7 +329,8 @@
       "memory_gib": "48",
       "gpu_count": 1,
       "gpu_model": "NVIDIA L4",
-      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines",
+      "gpu_accelerator_type": "nvidia-l4"
     },
     {
       "machine_type": "g2-standard-16",
@@ -337,7 +340,8 @@
       "memory_gib": "64",
       "gpu_count": 1,
       "gpu_model": "NVIDIA L4",
-      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines",
+      "gpu_accelerator_type": "nvidia-l4"
     },
     {
       "machine_type": "g2-standard-24",
@@ -347,7 +351,8 @@
       "memory_gib": "96",
       "gpu_count": 2,
       "gpu_model": "NVIDIA L4",
-      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines",
+      "gpu_accelerator_type": "nvidia-l4"
     },
     {
       "machine_type": "g2-standard-32",
@@ -357,7 +362,8 @@
       "memory_gib": "128",
       "gpu_count": 1,
       "gpu_model": "NVIDIA L4",
-      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines",
+      "gpu_accelerator_type": "nvidia-l4"
     },
     {
       "machine_type": "g2-standard-48",
@@ -367,7 +373,8 @@
       "memory_gib": "192",
       "gpu_count": 4,
       "gpu_model": "NVIDIA L4",
-      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines",
+      "gpu_accelerator_type": "nvidia-l4"
     },
     {
       "machine_type": "g2-standard-96",
@@ -377,7 +384,254 @@
       "memory_gib": "384",
       "gpu_count": 8,
       "gpu_model": "NVIDIA L4",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines",
+      "gpu_accelerator_type": "nvidia-l4"
+    },
+    {
+      "machine_type": "a2-highgpu-1g",
+      "family": "a2",
+      "variant": "highgpu",
+      "vcpu": 12,
+      "memory_gib": "85",
+      "gpu_count": 1,
+      "gpu_model": "NVIDIA A100 40GB",
+      "gpu_accelerator_type": "nvidia-tesla-a100",
       "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+    },
+    {
+      "machine_type": "a2-highgpu-2g",
+      "family": "a2",
+      "variant": "highgpu",
+      "vcpu": 24,
+      "memory_gib": "170",
+      "gpu_count": 2,
+      "gpu_model": "NVIDIA A100 40GB",
+      "gpu_accelerator_type": "nvidia-tesla-a100",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+    },
+    {
+      "machine_type": "a2-highgpu-4g",
+      "family": "a2",
+      "variant": "highgpu",
+      "vcpu": 48,
+      "memory_gib": "340",
+      "gpu_count": 4,
+      "gpu_model": "NVIDIA A100 40GB",
+      "gpu_accelerator_type": "nvidia-tesla-a100",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+    },
+    {
+      "machine_type": "a2-highgpu-8g",
+      "family": "a2",
+      "variant": "highgpu",
+      "vcpu": 96,
+      "memory_gib": "680",
+      "gpu_count": 8,
+      "gpu_model": "NVIDIA A100 40GB",
+      "gpu_accelerator_type": "nvidia-tesla-a100",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+    },
+    {
+      "machine_type": "a2-megagpu-16g",
+      "family": "a2",
+      "variant": "megagpu",
+      "vcpu": 96,
+      "memory_gib": "1360",
+      "gpu_count": 16,
+      "gpu_model": "NVIDIA A100 40GB",
+      "gpu_accelerator_type": "nvidia-tesla-a100",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines"
+    },
+    {
+      "machine_type": "n1-standard-1",
+      "family": "n1",
+      "variant": "standard",
+      "vcpu": 1,
+      "memory_gib": "3.75",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-standard-2",
+      "family": "n1",
+      "variant": "standard",
+      "vcpu": 2,
+      "memory_gib": "7.5",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-standard-4",
+      "family": "n1",
+      "variant": "standard",
+      "vcpu": 4,
+      "memory_gib": "15",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-standard-8",
+      "family": "n1",
+      "variant": "standard",
+      "vcpu": 8,
+      "memory_gib": "30",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-standard-16",
+      "family": "n1",
+      "variant": "standard",
+      "vcpu": 16,
+      "memory_gib": "60",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-standard-32",
+      "family": "n1",
+      "variant": "standard",
+      "vcpu": 32,
+      "memory_gib": "120",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-standard-64",
+      "family": "n1",
+      "variant": "standard",
+      "vcpu": 64,
+      "memory_gib": "240",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-standard-96",
+      "family": "n1",
+      "variant": "standard",
+      "vcpu": 96,
+      "memory_gib": "360",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highmem-2",
+      "family": "n1",
+      "variant": "highmem",
+      "vcpu": 2,
+      "memory_gib": "13",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highmem-4",
+      "family": "n1",
+      "variant": "highmem",
+      "vcpu": 4,
+      "memory_gib": "26",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highmem-8",
+      "family": "n1",
+      "variant": "highmem",
+      "vcpu": 8,
+      "memory_gib": "52",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highmem-16",
+      "family": "n1",
+      "variant": "highmem",
+      "vcpu": 16,
+      "memory_gib": "104",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highmem-32",
+      "family": "n1",
+      "variant": "highmem",
+      "vcpu": 32,
+      "memory_gib": "208",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highmem-64",
+      "family": "n1",
+      "variant": "highmem",
+      "vcpu": 64,
+      "memory_gib": "416",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highmem-96",
+      "family": "n1",
+      "variant": "highmem",
+      "vcpu": 96,
+      "memory_gib": "624",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highcpu-2",
+      "family": "n1",
+      "variant": "highcpu",
+      "vcpu": 2,
+      "memory_gib": "1.8",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highcpu-4",
+      "family": "n1",
+      "variant": "highcpu",
+      "vcpu": 4,
+      "memory_gib": "3.6",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highcpu-8",
+      "family": "n1",
+      "variant": "highcpu",
+      "vcpu": 8,
+      "memory_gib": "7.2",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highcpu-16",
+      "family": "n1",
+      "variant": "highcpu",
+      "vcpu": 16,
+      "memory_gib": "14.4",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highcpu-32",
+      "family": "n1",
+      "variant": "highcpu",
+      "vcpu": 32,
+      "memory_gib": "28.8",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highcpu-64",
+      "family": "n1",
+      "variant": "highcpu",
+      "vcpu": 64,
+      "memory_gib": "57.6",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    },
+    {
+      "machine_type": "n1-highcpu-96",
+      "family": "n1",
+      "variant": "highcpu",
+      "vcpu": 96,
+      "memory_gib": "86.4",
+      "source_ref": "https://docs.cloud.google.com/compute/docs/general-purpose-machines"
+    }
+  ],
+  "attached_gpus": [
+    {
+      "accelerator_type": "nvidia-tesla-t4",
+      "gpu_model": "NVIDIA T4",
+      "families": [
+        "n1"
+      ],
+      "counts": [
+        1,
+        2,
+        4
+      ],
+      "source_ref": "https://docs.cloud.google.com/compute/docs/gpus"
     }
   ]
 }

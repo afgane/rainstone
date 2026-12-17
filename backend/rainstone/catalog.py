@@ -31,12 +31,17 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from rainstone.ingestion import stable_id
+from rainstone.ingestion import price_id
 from rainstone.models import CatalogVersion, PriceVersion
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 REQUIRED_FIELDS = {"schema_version", "catalog_id", "observed_at", "currency", "rates", "source_urls"}
 REQUIRED_RATE_FIELDS = {"provider", "region", "purchase_model", "machine_type", "hourly_rate"}
+ACCELERATOR_FIELDS = ("accelerator_type", "accelerator_count")
+COMPONENT_ROLES = {"cpu", "ram", "gpu"}
+# A rate is the sum of its components' unit rates times quantities; allow for
+# a publisher rounding the stored total.
+COMPONENT_TOLERANCE = Decimal("1e-9")
 # Coverage is declared by the publisher rather than inferred from the rows that
 # happen to be present: a region the catalog does not claim and a region it
 # claims but could not price are different facts, and only the first is a
@@ -107,6 +112,7 @@ class ValidatedCatalog:
     signature_verified: bool = False
     provenance: dict = field(default_factory=dict)
     coverage: dict = field(default_factory=dict)
+    skus: dict = field(default_factory=dict)
 
 
 def _digest(payload: bytes) -> str:
@@ -117,6 +123,70 @@ def canonical_content(data: dict) -> bytes:
     """The bytes a publisher signs: the artifact without its signature block."""
     content = {key: value for key, value in data.items() if key != "signature"}
     return json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
+
+
+def rate_accelerators(rate: dict) -> tuple[str, int]:
+    """The attached GPUs a validated catalog rate includes: ''/0 for none."""
+    return rate.get("accelerator_type") or "", int(rate.get("accelerator_count") or 0)
+
+
+def _rate_accelerators(rate: dict) -> tuple[str, int]:
+    present = [name for name in ACCELERATOR_FIELDS if rate.get(name) not in (None, "", 0)]
+    if present and len(present) != len(ACCELERATOR_FIELDS):
+        raise CatalogError(
+            f"rate for {rate['machine_type']} must give both accelerator_type and accelerator_count"
+        )
+    count = rate.get("accelerator_count")
+    if present and (
+        not isinstance(rate["accelerator_type"], str)
+        or not isinstance(count, int) or isinstance(count, bool) or count < 1
+    ):
+        raise CatalogError(f"rate for {rate['machine_type']} has an invalid accelerator type or count")
+    return rate_accelerators(rate)
+
+
+def _positive_decimal(value, what: str, *, allow_zero: bool = False) -> Decimal:
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation as error:
+        raise CatalogError(f"{what} is not a decimal") from error
+    if not number.is_finite() or number < 0 or (number == 0 and not allow_zero):
+        raise CatalogError(f"{what} is not a positive decimal")
+    return number
+
+
+def _check_components(rate: dict, hourly_rate: Decimal, skus: dict) -> None:
+    """A v3 rate names the SKUs it is built from, and they must add up to it."""
+    name = rate["machine_type"]
+    components = rate.get("components")
+    if not components or not isinstance(components, list):
+        raise CatalogError(f"rate for {name} lists no components")
+    total = Decimal("0")
+    gpus = Decimal("0")
+    for component in components:
+        if not isinstance(component, dict):
+            raise CatalogError(f"rate for {name} has a malformed component")
+        sku_id = component.get("sku_id")
+        sku = skus.get(sku_id) if isinstance(sku_id, str) else None
+        if not isinstance(sku, dict):
+            raise CatalogError(f"rate for {name} names unknown SKU {sku_id}")
+        role = component.get("role")
+        if role not in COMPONENT_ROLES:
+            raise CatalogError(f"rate for {name} has a component without a known role")
+        quantity = _positive_decimal(component.get("quantity"), f"a component quantity of {name}")
+        total += quantity * _positive_decimal(
+            sku.get("unit_rate"), f"the unit rate of SKU {sku_id}", allow_zero=True
+        )
+        if role == "gpu":
+            gpus += quantity
+    _, attached = rate_accelerators(rate)
+    if attached and gpus != attached:
+        raise CatalogError(f"rate for {name} attaches {attached} GPUs but its components price {gpus}")
+    if abs(total - hourly_rate) > COMPONENT_TOLERANCE:
+        raise CatalogError(
+            f"rate for {rate['machine_type']} in {rate['region']} ({rate['purchase_model']}) "
+            f"is {hourly_rate}, but its components add up to {total}"
+        )
 
 
 def validate(
@@ -141,17 +211,25 @@ def validate(
         raise CatalogError(f"unsupported catalog currency: {data['currency']}")
     signature = data.get("signature") or {}
     declared = signature.get("content_digest")
-    keys: set[tuple[str, str, str, str]] = set()
+    schema_version = int(data["schema_version"])
+    skus = data.get("skus", {})
+    if not isinstance(skus, dict) or not isinstance(data["rates"], list):
+        raise CatalogError("catalog skus must map SKU IDs to their prices, and rates must be a list")
+    keys: set[tuple] = set()
     for rate in data["rates"]:
+        if not isinstance(rate, dict):
+            raise CatalogError("catalog rate is not an object")
         absent = REQUIRED_RATE_FIELDS - rate.keys()
         if absent:
             raise CatalogError(f"rate is missing fields: {', '.join(sorted(absent))}")
-        try:
-            if Decimal(str(rate["hourly_rate"])) <= 0:
-                raise CatalogError(f"rate for {rate['machine_type']} is not positive")
-        except InvalidOperation as error:
-            raise CatalogError(f"rate for {rate['machine_type']} is not a decimal") from error
-        key = (rate["provider"], rate["region"], rate["purchase_model"], rate["machine_type"])
+        hourly_rate = _positive_decimal(rate["hourly_rate"], f"rate for {rate['machine_type']}")
+        accelerator_type, accelerator_count = _rate_accelerators(rate)
+        if schema_version >= 3:
+            _check_components(rate, hourly_rate, skus)
+        key = (
+            rate["provider"], rate["region"], rate["purchase_model"], rate["machine_type"],
+            accelerator_type, accelerator_count,
+        )
         if key in keys:
             raise CatalogError(f"catalog contains duplicate resolver key: {key}")
         keys.add(key)
@@ -187,7 +265,8 @@ def validate(
     return ValidatedCatalog(
         catalog_id=data["catalog_id"],
         coverage=declared_coverage,
-        schema_version=int(data["schema_version"]),
+        skus=skus,
+        schema_version=schema_version,
         digest=content_digest,
         observed_at=datetime.fromisoformat(data["observed_at"].replace("Z", "+00:00")),
         currency=data["currency"],
@@ -287,15 +366,19 @@ def import_catalog(session: Session, catalog: ValidatedCatalog) -> dict:
         )
     now = datetime.now(UTC)
     for rate in catalog.rates:
-        price_id = stable_id(
-            "price", catalog.catalog_id, rate["machine_type"], rate["region"], rate["purchase_model"]
+        accelerator_type, accelerator_count = rate_accelerators(rate)
+        identifier = price_id(
+            catalog.catalog_id, rate["machine_type"], rate["region"], rate["purchase_model"],
+            accelerator_type, accelerator_count,
         )
-        price = session.get(PriceVersion, price_id)
+        price = session.get(PriceVersion, identifier)
         if price is None:
-            price = PriceVersion(id=price_id)
+            price = PriceVersion(id=identifier)
             session.add(price)
         price.catalog_id = catalog.catalog_id
         price.machine_type = rate["machine_type"]
+        price.accelerator_type = accelerator_type
+        price.accelerator_count = accelerator_count
         price.provider = rate["provider"]
         price.region = rate["region"]
         price.purchase_model = rate["purchase_model"]
