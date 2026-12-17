@@ -1,0 +1,113 @@
+{
+  "name": "projects/demo-project/locations/us-central1/jobs/galaxy-batch-demo-412",
+  "uid": "galaxy-batch-demo-412-uid",
+  "createTime": "2026-12-10T15:00:02.118204410Z",
+  "updateTime": "2026-12-10T15:21:40.502113870Z",
+  "status": {
+    "state": "SUCCEEDED",
+    "statusEvents": [
+      {
+        "description": "Job state is set from QUEUED to SCHEDULED.",
+        "eventTime": "2026-12-10T15:00:14.330120110Z",
+        "type": "STATUS_CHANGED"
+      },
+      {
+        "description": "Job state is set from SCHEDULED to RUNNING.",
+        "eventTime": "2026-12-10T15:02:31.901774560Z",
+        "type": "STATUS_CHANGED"
+      },
+      {
+        "description": "Job state is set from RUNNING to SUCCEEDED.",
+        "eventTime": "2026-12-10T15:21:40.502113870Z",
+        "type": "STATUS_CHANGED"
+      }
+    ],
+    "taskGroups": {
+      "group0": {
+        "counts": {
+          "SUCCEEDED": "1"
+        },
+        "instances": [
+          {
+            "machineType": "n1-standard-4",
+            "provisioningModel": "SPOT",
+            "taskPack": "1"
+          }
+        ]
+      }
+    },
+    "runDuration": "1148.600339310s"
+  },
+  "labels": {
+    "galaxy-tool-id": "demo-gpu-tool",
+    "galaxy-runner": "gcp-batch",
+    "galaxy-job-id": "412"
+  },
+  "allocationPolicy": {
+    "location": {
+      "allowedLocations": [
+        "regions/us-central1"
+      ]
+    },
+    "instances": [
+      {
+        "policy": {
+          "machineType": "n1-standard-4",
+          "provisioningModel": "SPOT",
+          "accelerators": [
+            {
+              "type": "nvidia-tesla-t4",
+              "count": "1"
+            }
+          ]
+        },
+        "installGpuDrivers": true
+      }
+    ]
+  },
+  "task_groups": [
+    {
+      "taskCount": "1",
+      "parallelism": "1",
+      "computeResource": {
+        "cpuMilli": "4000",
+        "memoryMib": "15360"
+      },
+      "maxRetryCount": 0
+    }
+  ],
+  "tasks": [
+    {
+      "name": "projects/demo-project/locations/us-central1/jobs/galaxy-batch-demo-412/taskGroups/group0/tasks/0",
+      "status": {
+        "state": "SUCCEEDED",
+        "statusEvents": [
+          {
+            "eventTime": "2026-12-10T15:00:15.004310220Z",
+            "type": "CREATED",
+            "taskState": "PENDING"
+          },
+          {
+            "description": "Task state is updated from PENDING to ASSIGNED on zones/us-central1-a/instances/4120000000000000001",
+            "eventTime": "2026-12-10T15:02:31.901770110Z",
+            "type": "CREATED",
+            "taskState": "ASSIGNED"
+          },
+          {
+            "description": "Task state is updated from ASSIGNED to RUNNING on zones/us-central1-a/instances/4120000000000000001",
+            "eventTime": "2026-12-10T15:02:31.901774560Z",
+            "type": "RUNNING",
+            "taskState": "RUNNING"
+          },
+          {
+            "description": "Task state is updated from RUNNING to SUCCEEDED on zones/us-central1-a/instances/4120000000000000001",
+            "eventTime": "2026-12-10T15:21:40.502113870Z",
+            "type": "SUCCEEDED",
+            "taskState": "SUCCEEDED"
+          }
+        ]
+      }
+    }
+  ],
+  "live_instances": []
+}

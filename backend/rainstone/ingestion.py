@@ -107,6 +107,15 @@ def _precedence(method: str | None) -> int:
     return TIMING_PRECEDENCE.get(method or "", 0)
 
 
+# Compute describes the VM itself; a Batch policy only what was asked for, so
+# a GPU mismatch Compute saw must survive the VM's deletion.
+ACCELERATOR_PRECEDENCE = {"compute_instance": 2, "batch_allocation_policy": 1}
+
+
+def _accelerator_precedence(facts: dict | None) -> int:
+    return ACCELERATOR_PRECEDENCE.get((facts or {}).get("accelerator_source") or "", 0)
+
+
 def upsert_owner(session: Session, tenant_id: uuid.UUID, owner: NormalizedOwner) -> uuid.UUID:
     owner_id = stable_id(str(tenant_id), "owner", owner.source_id)
     row = session.get(Owner, owner_id)
@@ -219,7 +228,20 @@ def upsert_lifetime(
         row.requested_vcpu = lifetime.requested_vcpu
     if lifetime.requested_memory_mib is not None:
         row.requested_memory_mib = lifetime.requested_memory_mib
+    accelerator_source = (row.facts or {}).get("accelerator_source")
+    # ''/0 is an observation of no GPUs, so only None leaves the pair alone.
+    if lifetime.accelerator_count is not None and (
+        row.accelerator_count is None
+        or _accelerator_precedence(lifetime.facts) >= _accelerator_precedence(row.facts)
+    ):
+        row.accelerator_type = lifetime.accelerator_type or ""
+        row.accelerator_count = lifetime.accelerator_count
+        accelerator_source = lifetime.facts.get("accelerator_source")
     row.facts = {**(row.facts or {}), **lifetime.facts}
+    if accelerator_source is None:
+        row.facts.pop("accelerator_source", None)
+    else:
+        row.facts["accelerator_source"] = accelerator_source
     lifetime_id = row.id
     for segment in lifetime.segments:
         segment_id = stable_id(str(lifetime_id), "segment", segment.source_segment_id)
@@ -826,6 +848,10 @@ def _fixture_lifetimes(data: list[dict]) -> tuple[NormalizedLifetime, ...]:
                 region=item.get("region"),
                 machine_type=item.get("machine_type"),
                 purchase_model=item.get("purchase_model"),
+                accelerator_type=item.get("accelerator_type"),
+                accelerator_count=(
+                    int(item["accelerator_count"]) if item.get("accelerator_count") is not None else None
+                ),
                 observed_start=parse_time(item.get("observed_start")),
                 observed_end=parse_time(item.get("observed_end")),
                 requested_vcpu=(

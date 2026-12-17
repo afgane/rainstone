@@ -81,7 +81,8 @@ def verify_cleanup(session: Session, row: GuardCancellation, gcp) -> bool:
         end = actual_end or now
         normalized = NormalizedLifetime(**{name: getattr(resource, name) for name in (
             "provider", "resource_key", "resource_uid", "capacity_relationship", "project", "zone", "region",
-            "machine_type", "purchase_model", "observed_start", "requested_vcpu", "requested_memory_mib",
+            "machine_type", "purchase_model", "accelerator_type", "accelerator_count", "observed_start",
+            "requested_vcpu", "requested_memory_mib",
         )}, observed_end=end, timing_method="compute_insert_complete_to_delete_request" if actual_end else "compute_absence_after_cancellation",
             facts={"observed_end_upper_bound": actual_end is None, "cleanup_observed_at": now.isoformat()})
         upsert_lifetime(session, row.tenant_id, normalized)

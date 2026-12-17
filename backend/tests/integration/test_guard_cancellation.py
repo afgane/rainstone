@@ -64,6 +64,31 @@ def test_cancellation_is_scoped_and_cleanup_reconciles_resource_cost(spend_sourc
     assert galaxy.cancel_job.call_count == 1
 
 
+def test_the_cleanup_copy_of_a_cancelled_vm_keeps_its_gpus(spend_source, monkeypatch):
+    from rainstone import guard_cancellation
+
+    session, tenant, owner, job, resource = spend_source
+    resource.accelerator_type = "nvidia-tesla-t4"
+    resource.accelerator_count = 1
+    resource.facts = {**(resource.facts or {}), "accelerator_source": "compute_instance"}
+    session.flush()
+    settings = configure(spend_source)
+    galaxy, gcp = clients(spend_source)
+    copies = []
+    upsert = guard_cancellation.upsert_lifetime
+
+    def recording(session, tenant_id, lifetime):
+        copies.append(lifetime)
+        return upsert(session, tenant_id, lifetime)
+
+    monkeypatch.setattr(guard_cancellation, "upsert_lifetime", recording)
+    reconcile(spend_source, settings, galaxy, gcp)
+    assert [(item.accelerator_type, item.accelerator_count) for item in copies] == [("nvidia-tesla-t4", 1)]
+    session.refresh(resource)
+    assert (resource.accelerator_type, resource.accelerator_count) == ("nvidia-tesla-t4", 1)
+    assert resource.facts["accelerator_source"] == "compute_instance"
+
+
 def test_partial_failure_retries_after_restart_and_waits_for_vm_deletion(spend_source):
     session, tenant, owner, job, resource = spend_source
     settings = configure(spend_source)
