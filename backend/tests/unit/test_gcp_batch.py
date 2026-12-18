@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from rainstone.adapters.gcp_batch import (
     _lifecycle_bounds,
     normalize_batch_job,
     parse_task_attempts,
+    provider_time,
 )
 
 CONTRACT = Path("fixtures/contract")
@@ -256,6 +258,8 @@ def test_provisioning_model_is_translated_into_catalog_vocabulary() -> None:
     assert catalog_purchase_model("STANDARD") == "on_demand"
     assert catalog_purchase_model("SPOT") == "spot"
     assert catalog_purchase_model("PREEMPTIBLE") == "spot"
+    assert catalog_purchase_model("FLEX_START") == "flex_start"
+    assert catalog_purchase_model("PROVISIONING_MODEL_UNSPECIFIED") is None
     assert catalog_purchase_model(None) is None
     assert catalog_purchase_model("") is None
     # An unfamiliar model keeps the provider's own word, so it reads as
@@ -490,3 +494,204 @@ def test_cleanup_inventory_follows_pages_and_rejects_partial_results(monkeypatch
     import pytest
     with pytest.raises(CloudAccessDenied):
         client.list_batch_instances("project", "job", "uid")
+
+
+def lifetime_of(job: dict, compute: dict | None = None, location: str = "us-central1"):
+    instances = {}
+    if compute is not None:
+        instance = _instance_from_compute(compute, "demo-project")
+        instances[instance.instance_id] = instance
+    attempts = normalize_batch_job(
+        job, job["tasks"], project="demo-project", location=location, instances=instances,
+    )
+    return attempts[0].lifetimes[0]
+
+
+def with_policy(job: dict, **policy) -> dict:
+    job = json.loads(json.dumps(job))
+    job["allocationPolicy"]["instances"][0]["policy"].update(policy)
+    return job
+
+
+def without_status_instances(job: dict) -> dict:
+    job = json.loads(json.dumps(job))
+    job["status"]["taskGroups"]["group0"]["instances"] = []
+    return job
+
+
+def test_compute_reports_an_attached_gpu_and_the_spot_model() -> None:
+    lifetime = lifetime_of(load("batch-job-spot-t4.json"), load("compute-instance-spot-t4.json"))
+    assert lifetime.machine_type == "n1-standard-4"
+    assert (lifetime.accelerator_type, lifetime.accelerator_count) == ("nvidia-tesla-t4", 1)
+    assert lifetime.purchase_model == "spot"
+    assert lifetime.facts["accelerator_source"] == "compute_instance"
+
+
+def test_compute_gpus_of_one_type_are_summed() -> None:
+    compute = load("compute-instance-spot-t4.json")
+    compute["guestAccelerators"] = compute["guestAccelerators"] * 2
+    lifetime = lifetime_of(load("batch-job-spot-t4.json"), compute)
+    assert (lifetime.accelerator_type, lifetime.accelerator_count) == ("nvidia-tesla-t4", 2)
+
+
+def test_two_gpu_types_on_one_vm_are_recorded_and_left_unpriced() -> None:
+    compute = load("compute-instance-spot-t4.json")
+    compute["guestAccelerators"].append(
+        {"acceleratorType": "zones/us-central1-a/acceleratorTypes/nvidia-l4", "acceleratorCount": 1}
+    )
+    lifetime = lifetime_of(load("batch-job-spot-t4.json"), compute)
+    assert (lifetime.accelerator_type, lifetime.accelerator_count) == (None, None)
+    assert lifetime.facts["mixed_accelerators"] == {"nvidia-l4": 1, "nvidia-tesla-t4": 1}
+    assert "accelerator_source" not in lifetime.facts
+
+
+def test_a_gpu_entry_without_a_count_is_not_read_as_none() -> None:
+    compute = load("compute-instance-spot-t4.json")
+    del compute["guestAccelerators"][0]["acceleratorCount"]
+    lifetime = lifetime_of(load("batch-job-spot-t4.json"), compute)
+    assert lifetime.accelerator_count is None
+
+
+def test_a_compute_vm_without_gpus_is_observed_to_have_none() -> None:
+    lifetime = lifetime_of(load("batch-job-retry.json"), load("compute-instance.json"), "us-east4")
+    assert (lifetime.accelerator_type, lifetime.accelerator_count) == ("", 0)
+    assert lifetime.purchase_model == "on_demand"
+
+
+def test_the_batch_policy_supplies_gpus_once_the_vm_is_gone() -> None:
+    """Task-group status names the machine type but never its GPUs."""
+    job = load("batch-job-spot-t4.json")
+    assert job["status"]["taskGroups"]["group0"]["instances"][0]["machineType"]
+    lifetime = lifetime_of(job)
+    assert lifetime.machine_type == "n1-standard-4"
+    assert (lifetime.accelerator_type, lifetime.accelerator_count) == ("nvidia-tesla-t4", 1)
+    assert lifetime.purchase_model == "spot"
+    assert lifetime.facts["accelerator_source"] == "batch_allocation_policy"
+
+
+def test_a_batch_policy_without_gpus_is_observed_to_have_none() -> None:
+    job = load("batch-job-spot-t4.json")
+    del job["allocationPolicy"]["instances"][0]["policy"]["accelerators"]
+    lifetime = lifetime_of(job)
+    assert (lifetime.accelerator_type, lifetime.accelerator_count) == ("", 0)
+
+
+def test_the_legacy_policy_shape_is_read_too() -> None:
+    lifetime = lifetime_of(load("batch-job-retry.json"), location="us-east4")
+    assert (lifetime.accelerator_type, lifetime.accelerator_count) == ("", 0)
+    assert lifetime.facts["accelerator_source"] == "batch_allocation_policy"
+
+
+def test_an_instance_template_gives_no_gpu_evidence() -> None:
+    job = load("batch-job-spot-t4.json")
+    job["allocationPolicy"]["instances"] = [{"instanceTemplate": "galaxy-gpu-template"}]
+    lifetime = lifetime_of(job)
+    assert lifetime.machine_type == "n1-standard-4"
+    assert lifetime.accelerator_count is None
+    assert lifetime.accelerator_type is None
+
+
+def test_bundled_gpus_are_not_recorded_as_attached() -> None:
+    job = load("batch-job-flex-start.json")
+    from_compute = lifetime_of(job, load("compute-instance-flex-start.json"))
+    from_policy = lifetime_of(job)
+    assert from_compute.machine_type == from_policy.machine_type == "a2-highgpu-1g"
+    assert (from_compute.accelerator_type, from_compute.accelerator_count) == ("", 0)
+    assert (from_policy.accelerator_type, from_policy.accelerator_count) == ("", 0)
+
+
+def test_gpus_other_than_the_bundled_ones_are_recorded_as_observed() -> None:
+    compute = load("compute-instance-flex-start.json")
+    compute["guestAccelerators"][0]["acceleratorCount"] = 2
+    lifetime = lifetime_of(load("batch-job-flex-start.json"), compute)
+    assert (lifetime.accelerator_type, lifetime.accelerator_count) == ("nvidia-tesla-a100", 2)
+    g2 = with_policy(
+        load("batch-job-flex-start.json"),
+        machineType="g2-standard-4", accelerators=[{"type": "nvidia-tesla-t4", "count": "1"}],
+    )
+    lifetime = lifetime_of(without_status_instances(g2))
+    assert lifetime.machine_type == "g2-standard-4"
+    assert (lifetime.accelerator_type, lifetime.accelerator_count) == ("nvidia-tesla-t4", 1)
+
+
+def test_flex_start_is_read_from_compute_and_from_batch() -> None:
+    job = load("batch-job-flex-start.json")
+    assert lifetime_of(job, load("compute-instance-flex-start.json")).purchase_model == "flex_start"
+    assert lifetime_of(job).purchase_model == "flex_start"
+    assert lifetime_of(without_status_instances(job)).purchase_model == "flex_start"
+
+
+def test_compute_preemptible_without_a_model_is_spot() -> None:
+    compute = load("compute-instance-spot-t4.json")
+    del compute["scheduling"]["provisioningModel"]
+    job = with_policy(load("batch-job-spot-t4.json"), provisioningModel="STANDARD")
+    assert lifetime_of(job, compute).purchase_model == "spot"
+
+
+def test_a_missing_model_is_on_demand_only_when_batch_reported_the_shape() -> None:
+    job = load("batch-job-spot-t4.json")
+    del job["status"]["taskGroups"]["group0"]["instances"][0]["provisioningModel"]
+    del job["allocationPolicy"]["instances"][0]["policy"]["provisioningModel"]
+    assert lifetime_of(job).purchase_model == "on_demand"
+    job["status"]["taskGroups"]["group0"]["instances"][0]["provisioningModel"] = "PROVISIONING_MODEL_UNSPECIFIED"
+    assert lifetime_of(job).purchase_model == "on_demand"
+    job["status"]["taskGroups"] = {}
+    job["allocationPolicy"]["instances"] = [{"instanceTemplate": "galaxy-gpu-template"}]
+    compute = load("compute-instance-spot-t4.json")
+    del compute["scheduling"]["provisioningModel"]
+    compute["scheduling"]["preemptible"] = False
+    lifetime = lifetime_of(job, compute)
+    assert lifetime.machine_type == "n1-standard-4"
+    assert lifetime.purchase_model is None
+
+
+def test_waiting_for_flex_start_capacity_is_not_charged() -> None:
+    """A flex-start job can queue for hours with no VM; the lifetime starts at the VM."""
+    job = load("batch-job-flex-start.json")
+    waiting = json.loads(json.dumps(job))
+    waiting["status"]["state"] = "SCHEDULED"
+    waiting["tasks"][0]["status"]["statusEvents"] = waiting["tasks"][0]["status"]["statusEvents"][:1]
+    attempts = normalize_batch_job(
+        waiting, waiting["tasks"], project="demo-project", location="us-central1",
+    )
+    assert all(not attempt.lifetimes for attempt in attempts)
+
+    created = provider_time(job["createTime"])
+    with_compute = lifetime_of(job, load("compute-instance-flex-start.json"))
+    from_task_events = lifetime_of(job)
+    assert with_compute.observed_start == provider_time("2026-12-11T11:03:40.912Z")
+    assert from_task_events.observed_start == provider_time("2026-12-11T11:05:48.663008700Z")
+    for lifetime in (with_compute, from_task_events):
+        assert lifetime.observed_start - created > timedelta(hours=2)
+
+
+def test_pending_attempts_keep_their_gpus_through_json() -> None:
+    from rainstone.adapters.contracts import attempt_from_json, attempt_to_json
+
+    job = load("batch-job-spot-t4.json")
+    instance = _instance_from_compute(load("compute-instance-spot-t4.json"), "demo-project")
+    attempt = normalize_batch_job(
+        job, job["tasks"], project="demo-project", location="us-central1",
+        instances={instance.instance_id: instance},
+    )[0]
+    restored = attempt_from_json(json.loads(json.dumps(attempt_to_json(attempt))))
+    assert restored == attempt
+    assert restored.lifetimes[0].accelerator_count == 1
+
+
+
+def test_fixture_lifetimes_read_gpus_and_leave_unlisted_ones_unobserved() -> None:
+    from rainstone.ingestion import _fixture_lifetimes
+
+    base = {
+        "provider": "gcp", "resource_key": "vm", "resource_uid": "vm",
+        "capacity_relationship": "dedicated", "timing_method": "batch_task_events",
+    }
+    attached, observed_none, unlisted = _fixture_lifetimes([
+        {**base, "accelerator_type": "nvidia-tesla-t4", "accelerator_count": 2},
+        {**base, "accelerator_type": "", "accelerator_count": 0},
+        base,
+    ])
+    assert (attached.accelerator_type, attached.accelerator_count) == ("nvidia-tesla-t4", 2)
+    assert (observed_none.accelerator_type, observed_none.accelerator_count) == ("", 0)
+    assert (unlisted.accelerator_type, unlisted.accelerator_count) == (None, None)

@@ -12,7 +12,7 @@ from typing import Protocol
 
 from rainstone.models import CapacityRelationship
 
-CONTRACT_VERSION = 6
+CONTRACT_VERSION = 7
 
 # Galaxy's own record of a job's execution. Provider adapters observe the same
 # execution separately, so this is evidence about an attempt, not an attempt of
@@ -45,6 +45,10 @@ class NormalizedLifetime:
     region: str | None = None
     machine_type: str | None = None
     purchase_model: str | None = None
+    # GPUs attached to the machine beyond any its type comes with: ''/0 when
+    # observed to have none, None when not observed.
+    accelerator_type: str | None = None
+    accelerator_count: int | None = None
     observed_start: datetime | None = None
     observed_end: datetime | None = None
     requested_vcpu: Decimal | None = None

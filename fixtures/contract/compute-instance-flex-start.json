@@ -1,0 +1,27 @@
+{
+  "id": "4150000000000000001",
+  "name": "galaxy-batch-demo-415-vm",
+  "zone": "https://www.googleapis.com/compute/v1/projects/demo-project/zones/us-central1-b",
+  "machineType": "https://www.googleapis.com/compute/v1/projects/demo-project/zones/us-central1-b/machineTypes/a2-highgpu-1g",
+  "creationTimestamp": "2026-12-11T03:03:12.380-08:00",
+  "lastStartTimestamp": "2026-12-11T03:03:40.912-08:00",
+  "labels": {
+    "batch-job-uid": "galaxy-batch-demo-415-uid"
+  },
+  "guestAccelerators": [
+    {
+      "acceleratorType": "https://www.googleapis.com/compute/v1/projects/demo-project/zones/us-central1-b/acceleratorTypes/nvidia-tesla-a100",
+      "acceleratorCount": 1
+    }
+  ],
+  "scheduling": {
+    "onHostMaintenance": "TERMINATE",
+    "automaticRestart": false,
+    "preemptible": false,
+    "provisioningModel": "FLEX_START",
+    "instanceTerminationAction": "DELETE",
+    "maxRunDuration": {
+      "seconds": "86400"
+    }
+  }
+}

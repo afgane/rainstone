@@ -214,12 +214,23 @@ class PriceVersion(Base):
     provider: Mapped[str] = mapped_column(String(40))
     region: Mapped[str] = mapped_column(String(100))
     purchase_model: Mapped[str] = mapped_column(String(40))
+    # The GPUs attached to the machine that this price includes; ''/0 for
+    # none. Not nullable, because NULLs never collide in a unique constraint.
+    accelerator_type: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    accelerator_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     currency: Mapped[str] = mapped_column(String(3))
     hourly_rate: Mapped[Decimal] = mapped_column(Numeric(24, 12))
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     effective_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     provenance: Mapped[dict] = mapped_column(JSON)
-    __table_args__ = (UniqueConstraint("catalog_id", "machine_type", "region", "purchase_model"),)
+    # The configuration leads because prices are looked up by it, never by
+    # catalog; the constraint's index then serves that lookup.
+    __table_args__ = (
+        UniqueConstraint(
+            "machine_type", "region", "purchase_model", "accelerator_type", "accelerator_count",
+            "catalog_id", name="uq_price_version_configuration",
+        ),
+    )
 
 
 class CatalogVersion(Base):
@@ -281,6 +292,9 @@ class ResourceLifetime(Base):
     region: Mapped[str | None] = mapped_column(String(100))
     machine_type: Mapped[str | None] = mapped_column(String(100))
     purchase_model: Mapped[str | None] = mapped_column(String(40))
+    # ''/0 when observed to have no attached GPU; NULL when not observed.
+    accelerator_type: Mapped[str | None] = mapped_column(String(100))
+    accelerator_count: Mapped[int | None] = mapped_column(Integer)
     capacity_relationship: Mapped[CapacityRelationship] = mapped_column(
         Enum(CapacityRelationship, name="capacity_relationship")
     )

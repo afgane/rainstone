@@ -77,6 +77,22 @@ def stable_id(*parts: str) -> uuid.UUID:
     return uuid.uuid5(NAMESPACE, ":".join(parts))
 
 
+def price_id(
+    catalog_id: str, machine_type: str, region: str, purchase_model: str,
+    accelerator_type: str = "", accelerator_count: int = 0,
+) -> uuid.UUID:
+    """A price's ID within its catalog.
+
+    Attached GPUs join the ID only when there are some, so a price without
+    them keeps the ID it had before prices could carry GPUs. A deployment
+    re-reading a catalog it already holds must find those rows again.
+    """
+    parts = ["price", catalog_id, machine_type, region, purchase_model]
+    if accelerator_count:
+        parts += [accelerator_type, str(accelerator_count)]
+    return stable_id(*parts)
+
+
 def parse_time(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
 
@@ -89,6 +105,15 @@ def _set(obj: object, data: dict, fields: tuple[str, ...]) -> None:
 
 def _precedence(method: str | None) -> int:
     return TIMING_PRECEDENCE.get(method or "", 0)
+
+
+# Compute describes the VM itself; a Batch policy only what was asked for, so
+# a GPU mismatch Compute saw must survive the VM's deletion.
+ACCELERATOR_PRECEDENCE = {"compute_instance": 2, "batch_allocation_policy": 1}
+
+
+def _accelerator_precedence(facts: dict | None) -> int:
+    return ACCELERATOR_PRECEDENCE.get((facts or {}).get("accelerator_source") or "", 0)
 
 
 def upsert_owner(session: Session, tenant_id: uuid.UUID, owner: NormalizedOwner) -> uuid.UUID:
@@ -203,7 +228,20 @@ def upsert_lifetime(
         row.requested_vcpu = lifetime.requested_vcpu
     if lifetime.requested_memory_mib is not None:
         row.requested_memory_mib = lifetime.requested_memory_mib
+    accelerator_source = (row.facts or {}).get("accelerator_source")
+    # ''/0 is an observation of no GPUs, so only None leaves the pair alone.
+    if lifetime.accelerator_count is not None and (
+        row.accelerator_count is None
+        or _accelerator_precedence(lifetime.facts) >= _accelerator_precedence(row.facts)
+    ):
+        row.accelerator_type = lifetime.accelerator_type or ""
+        row.accelerator_count = lifetime.accelerator_count
+        accelerator_source = lifetime.facts.get("accelerator_source")
     row.facts = {**(row.facts or {}), **lifetime.facts}
+    if accelerator_source is None:
+        row.facts.pop("accelerator_source", None)
+    else:
+        row.facts["accelerator_source"] = accelerator_source
     lifetime_id = row.id
     for segment in lifetime.segments:
         segment_id = stable_id(str(lifetime_id), "segment", segment.source_segment_id)
@@ -810,6 +848,10 @@ def _fixture_lifetimes(data: list[dict]) -> tuple[NormalizedLifetime, ...]:
                 region=item.get("region"),
                 machine_type=item.get("machine_type"),
                 purchase_model=item.get("purchase_model"),
+                accelerator_type=item.get("accelerator_type"),
+                accelerator_count=(
+                    int(item["accelerator_count"]) if item.get("accelerator_count") is not None else None
+                ),
                 observed_start=parse_time(item.get("observed_start")),
                 observed_end=parse_time(item.get("observed_end")),
                 requested_vcpu=(
@@ -946,8 +988,11 @@ def ingest_fixture(session: Session, path: Path) -> dict[str, int | str]:
         _set(obj, item, ("baseline_resource_ids", "assumptions", "evidence"))
 
     for item in data["prices"]:
-        item_id = stable_id(
-            "price", item["catalog_id"], item["machine_type"], item["region"], item["purchase_model"]
+        accelerator_type = item.get("accelerator_type") or ""
+        accelerator_count = int(item.get("accelerator_count") or 0)
+        item_id = price_id(
+            item["catalog_id"], item["machine_type"], item["region"], item["purchase_model"],
+            accelerator_type, accelerator_count,
         )
         obj = session.get(PriceVersion, item_id)
         if obj is None:
@@ -958,6 +1003,8 @@ def ingest_fixture(session: Session, path: Path) -> dict[str, int | str]:
             item,
             ("catalog_id", "machine_type", "provider", "region", "purchase_model", "currency", "provenance"),
         )
+        obj.accelerator_type = accelerator_type
+        obj.accelerator_count = accelerator_count
         obj.hourly_rate = Decimal(item["hourly_rate"])
         obj.observed_at = parse_time(item["observed_at"])
         obj.effective_from = parse_time(item.get("effective_from"))

@@ -41,10 +41,12 @@ def test_import_activates_one_catalog_and_records_provenance(session) -> None:
     facts = coverage(session)
     assert {item["region"] for item in facts["supported"]} == {"us-central1"}
     assert facts["provenance"]["historical_effective_time_available"] is False
+    # The shared fixtures already price the pilot's other shapes at the same
+    # rates, and a repeated price is not stored again; n2-highcpu-2 is its own.
     prices = session.scalars(
-        select(PriceVersion).where(PriceVersion.catalog_id == result["catalog_id"])
+        select(PriceVersion).where(PriceVersion.machine_type == "n2-highcpu-2")
     ).all()
-    assert {price.machine_type for price in prices} >= {"t2d-standard-4", "n2-highmem-4"}
+    assert {price.catalog_id for price in prices} == {result["catalog_id"]}
 
 
 def test_published_catalog_versions_are_immutable(session) -> None:

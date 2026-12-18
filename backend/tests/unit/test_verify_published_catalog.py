@@ -11,8 +11,8 @@ from pathlib import Path
 import verify_published_catalog as verifier
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from gcp_pricing.mapping import ComponentRates, PricePoint
-from gcp_pricing.output import build_catalog_document, build_rates
+from gcp_pricing.mapping import ComponentRates, PricePoint, PriceTable
+from gcp_pricing.output import assemble_catalog, build_rates, catalog_skus, sign_catalog
 from gcp_pricing.shapes import MachineShape
 
 NOW = datetime(2026, 9, 22, tzinfo=UTC)
@@ -22,10 +22,10 @@ def _document(key: Ed25519PrivateKey, key_id: str) -> dict:
     shape = MachineShape("n2-standard-2", "n2", "standard", 2, Decimal("8"), "https://example.invalid")
     cpu = PricePoint("cpu-sku", "N2 Instance Core running in Americas", Decimal("0.031611"), "h", None)
     ram = PricePoint("ram-sku", "N2 Instance Ram running in Americas", Decimal("0.004237"), "GiBy.h", None)
-    rates = build_rates(
-        (shape,), {("n2", "us-central1"): ComponentRates(cpu, ram)}, observed_at=NOW, mapping_version="v1"
-    )
-    return build_catalog_document(rates, observed_at=NOW, key_id=key_id, private_key=key)
+    table = PriceTable(machines={("n2", "on_demand", "us-central1"): ComponentRates(cpu, ram)}, gpus={})
+    rates = build_rates((shape,), table)
+    document = assemble_catalog(rates, catalog_skus(table, rates), observed_at=NOW)
+    return sign_catalog(document, key_id=key_id, private_key=key)
 
 
 def test_a_valid_local_artifact_verifies(tmp_path: Path, capsys) -> None:

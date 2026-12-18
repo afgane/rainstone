@@ -130,6 +130,17 @@ operation IDs and an explicit uncertainty note. When only task events are
 available, the lifetime is marked as missing provisioning overhead. Every API
 listing is paginated.
 
+Each VM's purchase model and attached GPUs are recorded for pricing. The
+purchase model comes from Compute's `scheduling.provisioningModel` (a
+preemptible VM without one is Spot), else from Batch; when Batch reported the
+VM's shape without a model, it is on-demand, Batch's own default, and when
+nothing reported the shape the model stays unknown. Attached GPUs come from
+Compute's `guestAccelerators` while the VM exists, else from the Batch job's
+allocation policy. The GPUs a G2 or A2 machine comes with are not attached
+GPUs. A VM whose attached GPUs were never observed keeps them unknown, which
+leaves an N1 VM unpriced rather than priced as the bare machine, and a
+reading from Compute is never replaced by one from the allocation policy.
+
 ## Resource lifetimes and attempts
 
 A **resource lifetime** is one chargeable provider resource, keyed by project,
@@ -230,11 +241,19 @@ budget beyond it; a larger deadline does not fix a slow or saturated writer.
 
 ## Price coverage
 
-A catalog declares its coverage — the published one claims the US regions it
-prices, the `t2d`, `n2` and `g2` families, on-demand — so a region it never
-claimed and a claimed region it could not price are distinguishable rather than
-one number. Work outside a catalog's coverage stays visibly **unpriced** rather
-than borrowing another region's or a different shape's rate. The integration
+A catalog declares its coverage — the published one claims `us-central1` and
+`us-east4`, the `t2d`, `n2`, `g2`, `a2` and `n1` families, on-demand, Spot and
+flex-start, and NVIDIA T4 GPUs attached to N1 — so a region it never claimed
+and a claimed region it could not price are distinguishable rather than one
+number. Work outside a catalog's coverage stays visibly **unpriced** rather
+than borrowing another region's or a different shape's rate. The
+`price_catalog_regions` self-check warns when the Batch or Galaxy server region
+is not one the current price list covers.
+
+A price is for a machine configuration: the machine type, region and purchase
+model, plus any GPUs attached to the machine. An N1 VM with a T4 is priced
+with its GPU; one whose attached GPUs were never recorded stays unpriced with
+that reason, rather than being priced as the bare machine. The integration
 tests import a hand-captured pilot catalog (`fixtures/price-catalog-pilot.json`)
 that claims only `us-central1`, so the CI corpus's nine N2 shapes in `us-east4`
 exercise exactly that. Regional variation is ordinary price data for the
@@ -245,7 +264,10 @@ reports the same through the UI.
 Catalog artifacts are content-addressed and immutable: a published catalog ID
 cannot be replaced with different content. A refresh validates the artifact
 before trusting it, imports prices and activates the version in one transaction,
-and on failure keeps the last known good catalog. Each refresh from the feed is
+and on failure keeps the last known good catalog. Only prices that change what
+applies at some time are stored: a repeated price from a later catalog adds
+nothing, and receiving the catalog already in use changes nothing yet still
+counts as a successful refresh. Each refresh from the feed is
 recorded as the `price_feed` source: a failure is logged, marks that source
 degraded, and turns the `price_catalog` self-check into a warning that names
 the error, so a feed that stops answering does not pass for an aging catalog.

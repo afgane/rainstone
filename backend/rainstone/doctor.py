@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from rainstone.adapters.galaxy_db import discover_capabilities
 from rainstone.baseline import BaselineProfile, saved_policy_conflict
+from rainstone.catalog import active_catalog
 from rainstone.catalog import coverage as catalog_coverage
 from rainstone.config import Settings, get_settings
 from rainstone.costing import CALCULATION_VERSION
@@ -31,6 +32,7 @@ from rainstone.models import (
     CostRevision,
     DeploymentPolicy,
     ExecutionAttempt,
+    GalaxyServerSession,
     IngestionState,
     InstallationRecord,
     Job,
@@ -40,6 +42,9 @@ from rainstone.models import (
 )
 
 STATUS_ORDER = {"fail": 3, "warn": 2, "skip": 1, "pass": 0}
+# Deployments read the feed every few hours; a day (or two refresh intervals,
+# if longer) without a successful read means refreshes have stopped.
+FEED_SUCCESS_WINDOW = timedelta(days=1)
 
 
 @dataclass
@@ -79,6 +84,45 @@ def _application_database(session: Session) -> list[Check]:
         )
     )
     return checks
+
+
+def _catalog_regions(session: Session, settings: Settings) -> list[Check]:
+    """Whether the current price list covers the regions this deployment runs in.
+
+    Batch's region is configured only for the collector, so this runs there; the
+    web status shows the collector's recorded result.
+    """
+    version = active_catalog(session)
+    covered = (version.coverage or {}).get("regions") if version else None
+    regions: dict[str, str] = {}
+    if settings.gcp_batch_enabled and settings.gcp_location:
+        regions["Batch"] = settings.gcp_location
+    tenant = session.scalar(select(Tenant).where(Tenant.slug == settings.tenant_slug))
+    server = tenant and session.scalar(
+        select(GalaxyServerSession).where(GalaxyServerSession.tenant_id == tenant.id)
+    )
+    if server is not None and server.region:
+        regions["The Galaxy server"] = server.region
+    if not covered or not regions:
+        return [Check(
+            "price_catalog_regions", "skip",
+            "No region is known, or the active price list declares none, so coverage was not compared.",
+            {"regions": regions, "covered": covered or []},
+        )]
+    listed = sorted(covered)
+    covered_text = " and ".join(listed) if len(listed) <= 2 else ", ".join(listed[:-1]) + f" and {listed[-1]}"
+    uncovered = {what: region for what, region in regions.items() if region not in covered}
+    if uncovered:
+        which = "this region" if len(set(uncovered.values())) == 1 else "these regions"
+        detail = (
+            " ".join(f"{what} runs in {region}." for what, region in uncovered.items())
+            + f" The current price list does not cover {which}; it covers {covered_text}."
+        )
+        status = "warn"
+    else:
+        detail = f"The current price list covers {', '.join(sorted(set(regions.values())))}."
+        status = "pass"
+    return [Check("price_catalog_regions", status, detail, {"regions": regions, "covered": sorted(covered)})]
 
 
 def _instance_identity(session: Session, settings: Settings) -> list[Check]:
@@ -452,24 +496,31 @@ def _catalog(session: Session, settings: Settings) -> list[Check]:
     observed = datetime.fromisoformat(facts["observed_at"])
     age_days = (datetime.now(UTC) - observed).days
     feed = _catalog_feed(session, settings)
-    status = (
-        "pass"
-        if settings.catalog_feed_url and age_days <= 7 and feed.get("status") != "degraded"
-        else "warn"
+    # The feed publishes a new catalog only when a price changes, so an old
+    # catalog is normal; what matters is that the feed is still being read.
+    last_success = feed.get("last_success_at")
+    feed_current = (
+        feed.get("status") == "healthy"
+        and last_success is not None
+        and datetime.now(UTC) - datetime.fromisoformat(last_success)
+        <= max(FEED_SUCCESS_WINDOW, timedelta(seconds=2 * settings.catalog_refresh_seconds))
     )
+    status = "pass" if settings.catalog_feed_url and feed_current else "warn"
     detail = (
-        f"Active catalog {facts['active_catalog_id']} has {facts['active_rate_count']} rates, "
-        f"observed {age_days} days ago. Across {facts['retained_rate_count']} retained rates "
-        f"from all catalog versions, {facts['distinct_combinations']} distinct shape, region "
-        "and purchase-model combinations can be priced."
+        f"Active catalog {facts['active_catalog_id']} has {facts['active_rate_count']} rates; "
+        f"prices last changed {age_days} days ago. Across {facts['retained_rate_count']} "
+        f"retained rates from all catalog versions, {facts['distinct_combinations']} distinct "
+        "machine, attached GPU, region and purchase-model combinations can be priced."
     )
     if not settings.catalog_feed_url:
         detail += " No refresh feed is configured, so this is a pinned snapshot."
-    elif feed.get("status") == "degraded":
+    elif feed.get("status") in {"degraded", "failed"}:
         detail += (
             f" The last {feed['consecutive_failures']} refreshes from the feed failed"
             f" ({feed['error']}), so this older catalog is still in use."
         )
+    elif not feed_current:
+        detail += " The feed has not been read successfully recently."
     return [
         Check(
             "price_catalog",
@@ -612,6 +663,8 @@ def run_checks(
         checks.extend(_cloud(settings))
     checks.extend(_baseline(session, settings))
     checks.extend(_catalog(session, settings))
+    if context != "web":
+        checks.extend(_catalog_regions(session, settings))
     checks.extend(_collection(session, settings))
     serialized = [asdict(check) for check in checks]
     report = {

@@ -113,15 +113,16 @@ export query applies the resolved tenant and owner scope on the backend.
 Catalog artifacts fetched from a feed are untrusted until an Ed25519 signature
 verifies against a release-pinned key; a feed cannot be configured without one.
 
-Prices come from a signed catalog Rainstone's publisher builds monthly from
-Google's Cloud Billing Catalog API: the `t2d`, `n2` and `g2` families
-(including the NVIDIA L4 GPUs that come with a G2 machine), on-demand, in US
-regions, each rate dated from its price history back to a year before
-publication. Installations download it from the feed; a copy observed on
-2026-09-30 ships in the image for first start and offline use. Work on a
-machine, region or date the catalog does not cover stays visibly unpriced
-rather than borrowing another rate. Disks, network, discounts, credits, and
-taxes are excluded.
+Prices come from a signed catalog Rainstone's publisher builds from Google's
+Cloud Billing Catalog API, checked daily and republished when a price
+changes: the `t2d`, `n2`, `g2`, `a2` and `n1` families (including the GPUs a
+G2 or A2 machine comes with, and NVIDIA T4 GPUs attached to N1), on-demand,
+Spot and flex-start, in `us-central1` and `us-east4`, each rate dated from
+its price history back to a year before publication. Installations download
+it from the feed; a copy observed on 2026-09-30 ships in the image for first
+start and offline use. Work on a machine, region or date the catalog does not
+cover stays visibly unpriced rather than borrowing another rate. Disks,
+network, discounts, credits, and taxes are excluded.
 
 The dashboard leads with the period, the amount and its coverage; periods are
 calendar periods, workflow runs report their whole cost beside the selected

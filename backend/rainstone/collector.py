@@ -60,6 +60,7 @@ from rainstone.ingestion import (
     stable_id,
 )
 from rainstone.logging import Failures
+from rainstone.machine_shapes import attached_gpu_families, machine_family
 from rainstone.models import (
     CostRevision,
     DeploymentPolicy,
@@ -307,11 +308,19 @@ def completed_batch_lifetimes(
         if (lifetime.timing_method not in provider_methods or end_method not in provider_methods
                 or facts.get("missing_provisioning_overhead")):
             continue
+        # A VM that may carry attached GPUs but has none recorded cannot be
+        # priced; keep reading its job so later evidence can still supply them.
+        families = attached_gpu_families()
+        if lifetime.accelerator_count is None and (
+            families is None or (lifetime.machine_type and machine_family(lifetime.machine_type) in families)
+        ):
+            continue
         complete.setdefault(source_id, []).append(NormalizedLifetime(
             **{name: getattr(lifetime, name) for name in (
                 "provider", "resource_key", "resource_uid", "capacity_relationship", "timing_method",
-                "project", "zone", "region", "machine_type", "purchase_model", "observed_start",
-                "observed_end", "requested_vcpu", "requested_memory_mib",
+                "project", "zone", "region", "machine_type", "purchase_model", "accelerator_type",
+                "accelerator_count", "observed_start", "observed_end", "requested_vcpu",
+                "requested_memory_mib",
             )}, facts=dict(facts),
         ))
     return {source_id: tuple(items) for source_id, items in complete.items()}

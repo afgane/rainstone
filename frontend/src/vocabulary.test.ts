@@ -5,7 +5,7 @@ import {
   acrossWorkflows, capacityLabel, coverageSentence, costExplanation, durationText, focusChipLabel,
   formatAxisCost, formatCost, formatDate, formatDuration, formatRate, formatRateInCents, outcomeMix, outOfRuns,
   jobOutcomes, pieceCounts, qualityLabel, rangeCaption, serverQualifiers, sharedJobsNote, showingOf, sinceLaunch,
-  nowInUtc, showMore, topContributors,
+  nowInUtc, purchaseModelLabel, showMore, topContributors,
   undatedSentence, unplacedSentence,
 } from "./vocabulary";
 
@@ -237,5 +237,15 @@ describe("the run drawer's job rows", () => {
     expect(groupCoverage(true, 0)).toBe("");
     expect(groupCoverage(true, 2)).toBe("Recorded so far · 2 jobs still need cost data");
     expect(groupCoverage(false, 1)).toBe("1 job still needs cost data");
+  });
+});
+
+
+describe("purchase models", () => {
+  it("names how a machine was provisioned", () => {
+    expect(purchaseModelLabel("on_demand")).toBe("On-demand");
+    expect(purchaseModelLabel("spot")).toBe("Spot");
+    expect(purchaseModelLabel("flex_start")).toBe("Flex-start");
+    expect(purchaseModelLabel("reservation_bound")).toBe("reservation_bound");
   });
 });

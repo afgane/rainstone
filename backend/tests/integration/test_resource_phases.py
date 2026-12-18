@@ -205,7 +205,8 @@ def test_calculated_phases_and_allocations_are_stored_without_recomputation(obse
         lifetime = session.get(ResourceLifetime, lifetime_id)
         attempt = session.get(ExecutionAttempt, attempt_id)
         prices = applicable_prices(session, provider=lifetime.provider, region=lifetime.region,
-                                   machine_type=lifetime.machine_type, purchase_model=lifetime.purchase_model)
+                                   machine_type=lifetime.machine_type, purchase_model=lifetime.purchase_model,
+                                   accelerator_type="", accelerator_count=0)
         calculated = calculate_lifetime(lifetime, [], prices, attempts=[attempt])
         stored = {line.basis: line for line in session.scalars(select(CostLine).where(CostLine.job_id == job_id))}
         for line in calculated:

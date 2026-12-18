@@ -214,3 +214,34 @@ def test_running_costs_reconcile_with_reports_at_the_recorded_cutoff(spend_sourc
     calculate_tenant(session, tenant.id)
     assert Decimal(reporting.summary(session, identity, query)["amount"]) == Decimal("4")
     assert batch_spend(session, tenant.id, owner.id).amount == Decimal("4")
+
+
+def _price(session, machine_type, rate, **accelerators):
+    price = PriceVersion(id=uuid.uuid4(), catalog_id=str(uuid.uuid4()), provider="gcp", region="test",
+                         machine_type=machine_type, purchase_model="spot", currency="USD",
+                         hourly_rate=Decimal(rate), observed_at=START, effective_from=START, provenance={},
+                         **accelerators)
+    session.add(price)
+    return price
+
+
+def test_a_running_spot_vm_with_an_attached_t4_counts_at_its_gpu_price(spend_source):
+    session, tenant, owner, job, resource = spend_source
+    resource.machine_type, resource.purchase_model = "n1-standard-4", "spot"
+    resource.accelerator_type, resource.accelerator_count = "nvidia-tesla-t4", 1
+    _price(session, "n1-standard-4", "0.1")
+    _price(session, "n1-standard-4", "0.31", accelerator_type="nvidia-tesla-t4", accelerator_count=1)
+    session.flush()
+    snapshot = batch_spend(session, tenant.id, owner.id)
+    assert snapshot.hourly_rate == Decimal("0.31")
+    assert snapshot.unpriced_running_resources == 0
+
+
+def test_a_running_n1_vm_whose_gpus_were_not_recorded_is_not_priced_as_bare(spend_source):
+    session, tenant, owner, job, resource = spend_source
+    resource.machine_type, resource.purchase_model = "n1-standard-4", "spot"
+    _price(session, "n1-standard-4", "0.1")
+    session.flush()
+    snapshot = batch_spend(session, tenant.id, owner.id)
+    assert snapshot.amount is None
+    assert snapshot.unpriced_running_resources == 1

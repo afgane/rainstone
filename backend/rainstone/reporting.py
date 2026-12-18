@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from rainstone.adapters.contracts import GALAXY_RECORD_ATTEMPT_ID
 from rainstone.auth import Identity
-from rainstone.catalog import price_list
+from rainstone.catalog import active_catalog, price_list
 from rainstone.costing import (
     SERVER_CALCULATION_VERSION,
     applicable_prices,
@@ -1026,7 +1026,10 @@ def job_detail(session: Session, identity: Identity, job_id: uuid.UUID, query: R
             "resource_uid": lifetime.resource_uid,
             "provider": lifetime.provider,
             "machine_type": lifetime.machine_type,
-            "machine_capacity": machine_capacity(lifetime.provider, lifetime.machine_type),
+            "machine_capacity": machine_capacity(
+                lifetime.provider, lifetime.machine_type,
+                lifetime.accelerator_type, lifetime.accelerator_count,
+            ),
             "region": lifetime.region,
             "zone": lifetime.zone,
             "purchase_model": lifetime.purchase_model,
@@ -2220,6 +2223,7 @@ def current_launch(session: Session, identity: Identity, *, now: datetime | None
     prices = applicable_prices(
         session, provider=server.provider, region=server.region,
         machine_type=server.machine_type, purchase_model=server.purchase_model,
+        accelerator_type="", accelerator_count=0,
     )
     cost = calculate_server_session(server, prices)
     rate = cost.rate
@@ -2276,15 +2280,19 @@ def freshness(session: Session, identity: Identity) -> dict:
             "source": row.source, "status": status, "last_success_at": row.last_success_at,
             "cursor": row.cursor, "error": row.error,
         })
-    price = session.execute(
+    # Repeated prices are not stored again, so the newest price row need not
+    # belong to the catalog in use; fixture-only databases have no catalog.
+    catalog = active_catalog(session)
+    price = None if catalog else session.execute(
         select(PriceVersion.catalog_id, PriceVersion.observed_at)
         .order_by(PriceVersion.observed_at.desc()).limit(1)
     ).first()
-    if price:
+    if catalog or price:
         sources.append({
             "source": "price_catalog", "status": "historical_snapshot",
-            "last_success_at": price.observed_at,
-            "cursor": {"catalog_id": price.catalog_id}, "error": None,
+            "last_success_at": catalog.imported_at if catalog else price.observed_at,
+            "cursor": {"catalog_id": catalog.catalog_id if catalog else price.catalog_id},
+            "error": None,
         })
     gaps = session.scalars(
         select(ObservationGap)
