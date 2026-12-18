@@ -232,6 +232,15 @@ stops Logging reads for that job, and a denied enrichment call stops its
 enrichment, each with one recoverable gap naming the Galaxy job instead of
 failing the entire Batch page.
 
+A finished job leaves the Batch target list once a read after Batch reported
+it finished has closed every VM it used with provider evidence, GPUs included
+where the machine family can carry them. Reading it again could not change
+its cost, and keeping every finished job meant a newly finished VM waited
+behind the whole history before it was closed. That left it counted as
+running, which inflated the spend limit's hourly rate and made its data look
+stale. Jobs still missing evidence stay in the sweep. A job Galaxy runs again
+returns to the active list.
+
 The chart exposes `collector.gcpBatch.collectionBudgetSeconds`,
 `collector.queueSize`, and `collector.workerStallSeconds`. Corresponding
 settings are `RAINSTONE_GCP_COLLECTION_BUDGET_SECONDS`,

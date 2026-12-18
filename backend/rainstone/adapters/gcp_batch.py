@@ -59,6 +59,7 @@ class CloudAccessDenied(RuntimeError):
 ATTEMPT_REFERENCE = re.compile(r"Attempt (?P<ordinal>\d+) failed")
 COMPUTE_SOURCE = "compute_instance"
 POLICY_SOURCE = "batch_allocation_policy"
+FINISHED_JOB_STATES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
 
 # GPUs on a VM as (type, count) pairs, one per type, sorted by type.
 Accelerators = tuple[tuple[str, int], ...]
@@ -991,9 +992,7 @@ class BatchCollector:
         created = provider_time(job.get("createTime"))
         # Include provisioning before the job and delayed deletion after it.
         after = (created or started) - timedelta(hours=1)
-        terminal = job.get("status", {}).get("state") in {
-            "SUCCEEDED", "FAILED", "CANCELLED", "DELETION_IN_PROGRESS",
-        }
+        terminal = job.get("status", {}).get("state") in FINISHED_JOB_STATES | {"DELETION_IN_PROGRESS"}
         end = provider_time(job.get("updateTime")) if terminal else None
         before = (end or started) + timedelta(hours=1)
         logging_throttled = False

@@ -9,11 +9,11 @@ from rainstone import collector as module
 from rainstone.acquisition import Delivery
 from rainstone.adapters.contracts import NormalizedJob, ObservationBatch
 from rainstone.adapters.gcp_batch import normalize_batch_job
-from rainstone.collector import Collector, ScheduledSource, completed_batch_lifetimes
+from rainstone.collector import Collector, ScheduledSource, batch_targets, completed_batch_lifetimes
 from rainstone.config import Settings
 from rainstone.db import engine
 from rainstone.ingestion import read_cursor, stable_id
-from rainstone.models import CostLine, CostRevision, Job, ResourceLifetime, Tenant
+from rainstone.models import CostLine, CostRevision, ExecutionAttempt, Job, ResourceLifetime, Tenant
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
@@ -187,6 +187,52 @@ def test_an_n1_vm_without_recorded_gpus_is_read_again(coordinator):
         lifetime.accelerator_type, lifetime.accelerator_count = "", 0
         session.commit()
         assert completed_batch_lifetimes(session, coordinator.tenant_id, ["336"])["336"]
+
+
+def test_a_finished_batch_job_leaves_the_sweep_once_its_vms_are_closed(coordinator):
+    coordinator.apply_deliveries(deliveries())
+    with Session(engine) as session:
+        def targets():
+            session.commit()
+            return [target.job_source_id for target in
+                    batch_targets(session, coordinator.tenant_id, coordinator._settings)]
+
+        lifetimes = session.scalars(select(ResourceLifetime).where(
+            ResourceLifetime.tenant_id == coordinator.tenant_id)).all()
+        assert lifetimes
+        # Task events are not VM deletion; the fixture's lifetimes still need reading.
+        assert targets() == ["336"]
+        for lifetime in lifetimes:
+            lifetime.timing_method = "compute_instance_timestamps"
+            lifetime.observed_start = STAMP
+            lifetime.observed_end = STAMP.replace(hour=1)
+            lifetime.facts = {"missing_provisioning_overhead": False}
+            lifetime.machine_type = "n2-standard-4"
+        assert targets() == []
+
+        lifetimes[0].observed_end = None
+        assert targets() == ["336"]
+        lifetimes[0].observed_end = STAMP.replace(hour=1)
+        lifetimes[0].machine_type = "n1-standard-4"
+        lifetimes[0].accelerator_type = lifetimes[0].accelerator_count = None
+        assert targets() == ["336"]
+        lifetimes[0].machine_type = None
+        assert targets() == ["336"]
+        lifetimes[0].machine_type = "n1-standard-4"
+        lifetimes[0].accelerator_type, lifetimes[0].accelerator_count = "", 0
+        assert targets() == []
+
+        attempt = session.scalar(select(ExecutionAttempt).join(Job, Job.id == ExecutionAttempt.job_id).where(
+            Job.tenant_id == coordinator.tenant_id, ExecutionAttempt.provider_outcome.is_not(None)))
+        attempt.provider_outcome = "RUNNING"
+        assert targets() == ["336"]
+        # A job still being deleted may yet name a VM its task events had not.
+        attempt.provider_outcome = "DELETION_IN_PROGRESS"
+        assert targets() == ["336"]
+        attempt.provider_outcome = "SUCCEEDED"
+        job = session.scalar(select(Job).where(Job.tenant_id == coordinator.tenant_id))
+        job.state = "running"
+        assert targets() == ["336"]
 
 
 def test_catalog_delivery_preserves_operation_name_and_uses_the_same_writer(coordinator):
