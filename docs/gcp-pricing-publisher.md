@@ -307,13 +307,11 @@ against the *live* catalog. Before trusting a real run:
    ...` against an anonymous (unauthenticated) download of the published
    `latest.json`.
 
-## What this does not change
+## Consumer side
 
-The consumer side — periodic refresh, overdue-startup and manual checks,
-last-known-good fallback, the 45-day missed-update indicator, and signature
-enforcement on any downloaded artifact — already exists in
-`backend/rainstone/catalog.py` and is covered by the existing unit and
-integration suites (`test_catalog_signature.py`, `test_catalog_import.py`).
-This publisher produces the artifact those tests already know how to consume;
-it does not change job costing, which continues to use the existing qualified
-fallback for jobs older than any retained snapshot.
+Deployments refresh the feed periodically, verify every downloaded
+artifact's signature, keep the last good catalog when a refresh fails, and
+report feed health in the `price_catalog` self-check
+([`docs/collection.md`](collection.md)). That code is in
+`backend/rainstone/catalog.py`; `test_catalog_signature.py` and
+`test_catalog_import.py` cover it.

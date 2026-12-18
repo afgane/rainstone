@@ -9,11 +9,11 @@ no remote kubeconfig, SSH access, developer cloud login or externally hosted
 monitoring is required, and none of them is a prerequisite for support.
 
 Installing Rainstone adds Rainstone's own workloads, storage, route and
-observation permissions. The default reporting chart does not change Galaxy's runner configuration,
-VM identity, IAM bindings, metadata access, cluster topology or Leonardo.
-AnVIL's optional [Batch spend limit](spend-limit.md) adds a TPV rule and
-collector-only Galaxy API access through k8s-boot. Leonardo remains the
-production entry point.
+observation permissions. The default reporting chart does not change Galaxy's
+runner configuration, VM identity, IAM bindings, metadata access, cluster
+topology or Leonardo. AnVIL's optional [Batch spend limit](spend-limit.md) adds
+a TPV rule and collector-only Galaxy API access through k8s-boot. Leonardo
+remains the production entry point.
 
 ## Identity modes
 
@@ -380,14 +380,14 @@ them as unresolved and they must be named explicitly.
 The baseline assumptions hold for a declared period,
 `RAINSTONE_BASELINE_EFFECTIVE_FROM` and optionally
 `RAINSTONE_BASELINE_EFFECTIVE_TO` (`baseline.effectiveFrom` and
-`baseline.effectiveTo` in the chart). The first time a period is seen it is saved
-with the policy version, and from then on ordinary collection and
+`baseline.effectiveTo` in the chart). The first time a period is seen it is
+saved with the policy version, and from then on ordinary collection and
 reclassification both apply the saved period, even if configuration stops
 declaring it. Work outside it is never classified as baseline. A different
 period under the same version is refused: nothing is classified, the
 `baseline_period` self-check fails and `reclassify-baseline` exits without
-changes. Changing the period needs a new policy version. With no period
-declared or saved, the assumptions apply to all work and the self-check warns.
+changes. Changing the period needs a new policy version. With no period declared
+or saved, the assumptions apply to all work and the self-check warns.
 
 Without a declared period, enrollment saves the policy starting at
 installation. Galaxy usually ran work on the host before Rainstone was
@@ -445,15 +445,16 @@ automatically; submitting synthetic jobs is an opt-in development action.
 
 ## Current limitations
 
-- Price coverage is limited to the `t2d`, `n2` and `g2` families, on-demand,
-  in US regions, dated back a year from each monthly publication
-  ([`docs/gcp-pricing-publisher.md`](gcp-pricing-publisher.md)). Other
-  machines, regions, and older work stay visibly unpriced rather than
-  borrowing another rate. The image bundles the catalog observed on
-  2026-09-30, so an installation that cannot reach the feed prices work from
-  October 2025 on and falls behind price changes after that. A custom feed
-  requires `catalog.trustedKeys`; the chart refuses to render a feed URL
-  without one, and a downloaded artifact always needs a verified signature
+- Price coverage is limited to the `t2d`, `n2`, `g2`, `a2` and `n1` families
+  (with NVIDIA T4 GPUs attached to N1), on-demand, Spot and flex-start, in
+  `us-central1` and `us-east4`, dated back a year from each publication
+  ([`docs/gcp-pricing-publisher.md`](gcp-pricing-publisher.md)). Other machines,
+  regions, and older work stay visibly unpriced rather than borrowing another
+  rate. The image bundles the catalog observed on 2026-09-30, which has only
+  on-demand `t2d`, `n2` and `g2` prices, so an installation that never reaches
+  the feed prices nothing else and falls behind price changes after that date. A
+  custom feed requires `catalog.trustedKeys`; the chart refuses to render a feed
+  URL without one, and a downloaded artifact always needs a verified signature
   regardless of settings.
 - A fresh packaged chart installation and a populated upgrade have been
   verified on a development deployment, including migration, enrollment,
@@ -461,5 +462,6 @@ automatically; submitting synthetic jobs is an opt-in development action.
   upgrade. Testing through the Leonardo proxy, a full fresh AnVIL VM,
   stop/resume and reinstall recovery, interrupted initialization, and
   re-enrollment that keeps two source histories apart remain outstanding.
-- Billing reconciliation, Spot and preemption completeness, and hosted transport
-  remain separately scoped.
+- Spot VMs are priced, but a Spot VM reclaimed in the middle of a job has not
+  yet been observed on a deployment. Billing reconciliation and hosted
+  transport remain separately scoped.

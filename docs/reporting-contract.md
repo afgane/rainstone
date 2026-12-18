@@ -16,10 +16,11 @@ spend limit behaves for users.
 
 All report endpoints accept the same query fields: cost basis, USD currency,
 mode, half-open time interval, IANA timezone, search, full tool identity,
-invocation, stable workflow identity, authorized owner, state, runner, destination, capacity relationship,
-quality, cost range, calculation revision, pagination, and allowlisted sorting.
-The initial page size is 50 and the maximum is 200. A unique internal job ID
-breaks sort ties, and missing costs sort after known values in both directions.
+invocation, stable workflow identity, authorized owner, state, runner,
+destination, capacity relationship, quality, cost range, calculation revision,
+pagination, and allowlisted sorting. The initial page size is 50 and the maximum
+is 200. A unique internal job ID breaks sort ties, and missing costs sort after
+known values in both directions.
 
 The summary request chooses a calculation revision. The browser pins that
 revision into every table, chart, detail, and export request and serializes it
@@ -58,7 +59,8 @@ without a date range includes it and counts it as temporally unattributed. A
 dated report leaves it out of totals, counts, rankings, workflow listings and
 CSV export, and describes it separately: `meta.undated` carries its job count,
 known subtotal and incomplete count, and the job list returns one page of it as
-`undated_items`, paged by `undated_offset` independently of `offset`. Job creation time is never substituted for cost timing.
+`undated_items`, paged by `undated_offset` independently of `offset`. Job
+creation time is never substituted for cost timing.
 
 The completed mode selects successful completions in the interval, uses their
 full-job amounts, and places each total on its final successful execution
