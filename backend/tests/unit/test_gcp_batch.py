@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -72,6 +72,18 @@ def test_same_vm_retry_produces_one_shared_lifetime() -> None:
     assert attempts[0].lifetimes[0].machine_type == "n2-standard-8"
     assert attempts[0].lifetimes[0].requested_vcpu == Decimal("8")
     assert attempts[0].lifetimes[0].facts["missing_provisioning_overhead"] is True
+
+
+def test_a_bulk_inserted_flex_start_vm_has_a_provisioning_start() -> None:
+    entries = [
+        {"timestamp": "2026-12-18T16:14:50Z", "protoPayload": {"methodName": "v1.compute.instances.bulkInsert"},
+         "operation": {"id": "bulk", "first": True, "last": True}},
+        {"timestamp": "2026-12-18T16:17:17Z", "protoPayload": {"methodName": "v1.compute.instances.delete"},
+         "operation": {"id": "delete", "first": True}},
+    ]
+    bounds = _lifecycle_bounds(entries)
+    assert bounds["insert_completed"] == datetime(2026, 12, 18, 16, 14, 50, tzinfo=UTC)
+    assert bounds["delete_requested"] == datetime(2026, 12, 18, 16, 17, 17, tzinfo=UTC)
 
 
 def test_logging_enrichment_supplies_the_lifecycle_window() -> None:
