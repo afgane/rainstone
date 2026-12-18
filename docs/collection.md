@@ -126,9 +126,10 @@ error.
 VM identity parsed from task-event text is labeled as a text-parsed correlation
 hint. Live Compute instance timestamps are preferred; Logging insert and delete
 operation markers recover a lifecycle window after a VM is deleted, with their
-operation IDs and an explicit uncertainty note. When only task events are
-available, the lifetime is marked as missing provisioning overhead. Every API
-listing is paginated.
+operation IDs and an explicit uncertainty note. Flex-start VMs are created by a
+bulk insert, logged as a single entry, which marks their start the same way.
+When only task events are available, the lifetime is marked as missing
+provisioning overhead. Every API listing is paginated.
 
 Each VM's purchase model and attached GPUs are recorded for pricing. The
 purchase model comes from Compute's `scheduling.provisioningModel` (a

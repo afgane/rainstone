@@ -274,6 +274,7 @@ class HttpGcpClient:
         query = (
             f'resource.type="gce_instance" AND resource.labels.instance_id="{instance_id}"'
             ' AND (protoPayload.methodName="v1.compute.instances.insert"'
+            ' OR protoPayload.methodName="v1.compute.instances.bulkInsert"'
             ' OR protoPayload.methodName="v1.compute.instances.delete")'
             f"{window}"
         )
@@ -509,7 +510,9 @@ def _lifecycle_bounds(entries: Sequence[dict]) -> dict:
         timestamp = provider_time(entry.get("timestamp"))
         if operation.get("id") and operation["id"] not in operations:
             operations.append(operation["id"])
-        if method and method.endswith("instances.insert") and operation.get("last"):
+        # Batch creates flex-start VMs with bulkInsert, logged as one entry
+        # that is both the first and the last of its operation.
+        if method and method.endswith(("instances.insert", "instances.bulkInsert")) and operation.get("last"):
             insert_last = timestamp
         if method and method.endswith("instances.delete") and operation.get("first"):
             delete_first = timestamp
