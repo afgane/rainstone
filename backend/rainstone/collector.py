@@ -16,12 +16,13 @@ import random
 import signal
 import time
 import uuid
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from queue import Empty, Queue
 
-from sqlalchemy import Engine, func, select, text
+from sqlalchemy import Engine, Row, func, select, text
 from sqlalchemy.orm import Session
 
 from rainstone import __version__
@@ -34,7 +35,7 @@ from rainstone.adapters.contracts import (
 )
 from rainstone.adapters.galaxy_db import GalaxyDatabaseAdapter, discover_capabilities
 from rainstone.adapters.galaxy_server import GalaxyServerCollector, HostDescriptor, resolve_host
-from rainstone.adapters.gcp_batch import BatchCollector, BatchTarget, HttpGcpClient
+from rainstone.adapters.gcp_batch import FINISHED_JOB_STATES, BatchCollector, BatchTarget, HttpGcpClient
 from rainstone.adapters.kubernetes import HttpKubernetesClient, KubernetesCollector
 from rainstone.baseline import BaselineProfile, classify_job, saved_policy_conflict
 from rainstone.catalog import (
@@ -62,6 +63,7 @@ from rainstone.ingestion import (
 from rainstone.logging import Failures
 from rainstone.machine_shapes import attached_gpu_families, machine_family
 from rainstone.models import (
+    CapacityRelationship,
     CostRevision,
     DeploymentPolicy,
     ExecutionAttempt,
@@ -75,6 +77,7 @@ from rainstone.models import (
 logger = logging.getLogger("rainstone.collector")
 
 TERMINAL_STATES = {"ok", "error", "deleted", "deleting", "failed", "cancelled"}
+PROVIDER_TIMING_METHODS = {"compute_instance_timestamps", "compute_insert_complete_to_delete_request"}
 
 
 class CollectorLeaseUnavailable(RuntimeError):
@@ -270,7 +273,7 @@ def batch_targets(
             GuardCancellation.verified_at.is_not(None),
             GuardCancellation.cost_reconciled.is_(True),
         )
-    )}
+    )} | settled_batch_jobs(session, tenant_id)
     targets: dict[tuple[str, str], BatchTarget] = {}
     for job_id, source_id, state, external_id in rows:
         name = external_id.rsplit("/", 1)[-1]
@@ -284,6 +287,65 @@ def batch_targets(
             active=state not in TERMINAL_STATES,
         )
     return list(targets.values())
+
+
+def provider_complete(lifetime: ResourceLifetime | Row, families: frozenset[str] | None) -> bool:
+    """Whether provider evidence fixed both ends of a VM lifetime and its GPUs."""
+    if lifetime.observed_start is None or lifetime.observed_end is None:
+        return False
+    facts = lifetime.facts or {}
+    end_method = facts.get("observed_end_timing_method", lifetime.timing_method)
+    # Task completion is not VM deletion. Keep polling fallback boundaries.
+    if (lifetime.timing_method not in PROVIDER_TIMING_METHODS or end_method not in PROVIDER_TIMING_METHODS
+            or facts.get("missing_provisioning_overhead")):
+        return False
+    # A VM that may carry attached GPUs but has none recorded cannot be
+    # priced; keep reading its job so later evidence can still supply them.
+    return not (lifetime.accelerator_count is None and (
+        families is None or not lifetime.machine_type or machine_family(lifetime.machine_type) in families
+    ))
+
+
+def settled_batch_jobs(session: Session, tenant_id: uuid.UUID) -> set[tuple[uuid.UUID, str]]:
+    """Finished Batch jobs that another read cannot change.
+
+    Batch reported the job finished and provider evidence closed every VM it
+    used. Reading these again would only add Batch API calls, and since every
+    finished job used to stay in the sweep, a newly finished VM could wait
+    behind the whole history before it was closed.
+    """
+    outcomes: dict[tuple[uuid.UUID, str], set[str | None]] = defaultdict(set)
+    for job_id, external_id, outcome in session.execute(
+        select(ExecutionAttempt.job_id, ExecutionAttempt.external_id, ExecutionAttempt.provider_outcome)
+        .join(Job, Job.id == ExecutionAttempt.job_id)
+        .where(Job.tenant_id == tenant_id, Job.state.in_(TERMINAL_STATES),
+               ExecutionAttempt.external_id.is_not(None), ExecutionAttempt.runner.ilike("%batch%"))
+    ):
+        outcomes[(job_id, external_id.rsplit("/", 1)[-1])].add(outcome)
+    # Galaxy's own attempt rows share the external ID but carry no Batch state.
+    finished = {key for key, states in outcomes.items()
+                if (reported := states - {None}) and reported <= FINISHED_JOB_STATES}
+    if not finished:
+        return set()
+    lifetimes: dict[tuple[uuid.UUID, str], list[Row]] = defaultdict(list)
+    for row in session.execute(
+        select(ExecutionAttempt.job_id, ExecutionAttempt.external_id, ResourceLifetime.observed_start,
+               ResourceLifetime.observed_end, ResourceLifetime.timing_method, ResourceLifetime.facts,
+               ResourceLifetime.machine_type, ResourceLifetime.accelerator_count)
+        .join(LifetimeAttempt, LifetimeAttempt.attempt_id == ExecutionAttempt.id)
+        .join(ResourceLifetime, ResourceLifetime.id == LifetimeAttempt.lifetime_id)
+        .join(Job, Job.id == ExecutionAttempt.job_id)
+        .where(Job.tenant_id == tenant_id, Job.state.in_(TERMINAL_STATES),
+               ExecutionAttempt.external_id.is_not(None), ExecutionAttempt.runner.ilike("%batch%"),
+               ResourceLifetime.tenant_id == tenant_id, ResourceLifetime.provider == "gcp",
+               ResourceLifetime.capacity_relationship == CapacityRelationship.dedicated)
+    ):
+        key = (row.job_id, row.external_id.rsplit("/", 1)[-1])
+        if key in finished:
+            lifetimes[key].append(row)
+    families = attached_gpu_families()
+    return {key for key in finished
+            if lifetimes[key] and all(provider_complete(lifetime, families) for lifetime in lifetimes[key])}
 
 
 def completed_batch_lifetimes(
@@ -300,21 +362,11 @@ def completed_batch_lifetimes(
                ResourceLifetime.tenant_id == tenant_id, Job.state.in_(TERMINAL_STATES), ResourceLifetime.provider == "gcp",
                ResourceLifetime.observed_start.is_not(None), ResourceLifetime.observed_end.is_not(None))
     ).unique().all()
+    families = attached_gpu_families()
     for source_id, lifetime in lifetimes:
+        if not provider_complete(lifetime, families):
+            continue
         facts = lifetime.facts or {}
-        end_method = facts.get("observed_end_timing_method", lifetime.timing_method)
-        provider_methods = {"compute_instance_timestamps", "compute_insert_complete_to_delete_request"}
-        # Task completion is not VM deletion. Keep polling fallback boundaries.
-        if (lifetime.timing_method not in provider_methods or end_method not in provider_methods
-                or facts.get("missing_provisioning_overhead")):
-            continue
-        # A VM that may carry attached GPUs but has none recorded cannot be
-        # priced; keep reading its job so later evidence can still supply them.
-        families = attached_gpu_families()
-        if lifetime.accelerator_count is None and (
-            families is None or (lifetime.machine_type and machine_family(lifetime.machine_type) in families)
-        ):
-            continue
         complete.setdefault(source_id, []).append(NormalizedLifetime(
             **{name: getattr(lifetime, name) for name in (
                 "provider", "resource_key", "resource_uid", "capacity_relationship", "timing_method",
