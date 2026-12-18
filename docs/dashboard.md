@@ -349,8 +349,8 @@ Not established. A group's heading carries its cost on the same line, and says
 beneath it what that cost leaves out. Batch jobs are explained as
 running separately from the Galaxy server. Each row is one button with
 the tool, a state icon, the duration (seconds kept) and, where the group states
-one, the cost. The server's jobs are said once to have added no compute charge and carry
-no cost column. Repeated tools stay separate rows.
+one, the cost. The server's jobs are said once to have added no compute
+charge and carry no cost column. Repeated tools stay separate rows.
 
 ## Compute naming
 
