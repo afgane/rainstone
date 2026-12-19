@@ -61,7 +61,7 @@ services:
       - -c
       - >-
         alembic upgrade head &&
-        rainstone catalog import --path catalog/gcp-2026-09-30.json &&
+        rainstone catalog import --path catalog/gcp-2026-12-18.json &&
         rainstone ingest-fixtures --path fixtures/phase1.json --path fixtures/runs-demo.json
     volumes:
       - ./backend:/app/backend
