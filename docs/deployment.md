@@ -397,6 +397,12 @@ reclassified. Every local job after the VM's creation ran on that VM; work from
 before it, such as jobs carried over in a restored Galaxy database, stays
 outside. The start only ever moves back, and a declared period never moves.
 
+A resumed deployment runs Galaxy on a new VM with the retained databases, so
+the profile names a new host and policy version. Work keeps the host it ran
+on: reclassification never moves or removes links to the host of another
+saved policy, and a collector that starts before enrollment seeds the new
+policy from that moment rather than applying it to all work.
+
 The `baseline_coverage` self-check compares the profile with the placements
 Galaxy recorded. It warns when the profile matches nothing, when a baseline
 runner recorded destinations that are not listed, and when Kubernetes ran pods

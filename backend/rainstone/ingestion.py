@@ -758,7 +758,8 @@ def reclassify_baseline(
     Galaxy's own records are reconsidered, and only for jobs whose placement no
     provider observation already establishes. A link the profile no longer
     covers is removed; its lifetime row stays, so earlier calculations that
-    priced it remain intact.
+    priced it remain intact. Work linked to the host of another saved policy,
+    such as the VM a resumed deployment replaced, ran there and stays there.
     """
     rows = session.execute(
         select(Job, ExecutionAttempt)
@@ -776,20 +777,37 @@ def reclassify_baseline(
         .join(Job, ExecutionAttempt.job_id == Job.id)
         .where(Job.tenant_id == tenant_id, ResourceLifetime.timing_method != BASELINE_TIMING)
     ))
-    counts = {"examined": 0, "added": 0, "removed": 0, "placed_by_provider": 0}
+    other_hosts = ({
+        resource_uid
+        for resource_ids in session.scalars(
+            select(DeploymentPolicy.baseline_resource_ids).where(DeploymentPolicy.tenant_id == tenant_id)
+        )
+        for resource_uid in resource_ids or ()
+    } - {profile.resource_uid}) if profile else set()
+    counts = {
+        "examined": 0, "added": 0, "removed": 0, "placed_by_provider": 0, "on_other_host": 0,
+    }
     for job, attempt in rows:
         counts["examined"] += 1
         if job.id in placed_by_provider:
             counts["placed_by_provider"] += 1
             continue
-        links = session.scalars(
-            select(LifetimeAttempt)
+        placements = session.execute(
+            select(LifetimeAttempt, ResourceLifetime.resource_uid)
             .join(ResourceLifetime, LifetimeAttempt.lifetime_id == ResourceLifetime.id)
             .where(
                 LifetimeAttempt.attempt_id == attempt.id,
                 ResourceLifetime.timing_method == BASELINE_TIMING,
             )
         ).all()
+        if any(resource_uid in other_hosts for _, resource_uid in placements):
+            counts["on_other_host"] += 1
+            links = [link for link, resource_uid in placements if resource_uid not in other_hosts]
+            for link in links:
+                session.delete(link)
+            counts["removed"] += bool(links)
+            continue
+        links = [link for link, _ in placements]
         record = NormalizedAttempt(
             job_source_id=job.source_id,
             source_attempt_id=attempt.source_attempt_id,
