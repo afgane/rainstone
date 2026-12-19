@@ -333,7 +333,7 @@ def seed_instance(
     owner.label = owner_label
     owner.configured_as = configured_as if configured_as not in (owner_source_id, owner_label) else None
 
-    policy_result = _seed_baseline(session, settings, tenant.id, descriptor)
+    policy_result = seed_baseline(session, settings, tenant.id, descriptor)
     session.commit()
     return {
         "tenant": tenant.slug,
@@ -349,7 +349,7 @@ def seed_instance(
     }
 
 
-def _seed_baseline(
+def seed_baseline(
     session: Session, settings: Settings, tenant_id: uuid.UUID, descriptor: dict
 ) -> str | None:
     if not (settings.baseline_policy_version and settings.baseline_resource_uid):

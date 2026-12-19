@@ -509,3 +509,98 @@ def test_a_recently_finished_job_is_still_being_collected(tenant, client) -> Non
     assert jobs["recent"]["quality"] == "collecting"
     assert "has not arrived yet" in jobs["recent"]["reason"]
     assert jobs["stale"]["quality"] == "unavailable"
+
+
+def test_a_replaced_host_keeps_the_work_that_ran_on_it(tenant) -> None:
+    """A resumed deployment's new VM never takes over or strips the old VM's work."""
+    from rainstone.adapters.contracts import NormalizedServerObservation
+    from rainstone.collector import (
+        baseline_transform,
+        extend_baseline_to_host_creation,
+        resolve_baseline_profile,
+    )
+    from rainstone.models import DeploymentPolicy, LifetimeAttempt, ResourceLifetime
+
+    def settings(host: str) -> Settings:
+        return Settings(
+            auth_mode="development", demo_data=True, tenant_slug=tenant["slug"],
+            baseline_policy_version=host, baseline_resource_uid=host, baseline_runners="local",
+        )
+
+    def policy(host: str, start: datetime) -> DeploymentPolicy:
+        return DeploymentPolicy(
+            id=stable_id(str(tenant["id"]), "policy", host), tenant_id=tenant["id"],
+            version=host, effective_from=start, baseline_resource_ids=[host],
+            assumptions={"period": "installation"}, evidence="Seeded at enrollment.",
+        )
+
+    def local(source_id: str, start: datetime) -> NormalizedJob:
+        return _job(source_id, runner="local",
+                    attempts=[_galaxy(source_id, start, start + timedelta(minutes=1))])
+
+    first_created = datetime(2026, 9, 22, 8, tzinfo=UTC)
+    on_first = first_created + timedelta(hours=1)
+    second_created = datetime(2026, 9, 22, 12, tzinfo=UTC)
+    on_second = second_created + timedelta(minutes=30)
+    second_enrolled = datetime(2026, 9, 22, 13, tzinfo=UTC)
+    batch = ObservationBatch(source="galaxy_db", observed_at=DAY, jobs=(
+        local("on-first", on_first), local("on-second", on_second),
+    ))
+
+    def hosts(session) -> dict[str, set[str]]:
+        placed: dict[str, set[str]] = {}
+        for source_id, host in session.execute(
+            select(Job.source_id, ResourceLifetime.resource_uid)
+            .join(ExecutionAttempt, ExecutionAttempt.job_id == Job.id)
+            .join(LifetimeAttempt, LifetimeAttempt.attempt_id == ExecutionAttempt.id)
+            .join(ResourceLifetime, LifetimeAttempt.lifetime_id == ResourceLifetime.id)
+            .where(Job.tenant_id == tenant["id"], Job.source_id.in_(("on-first", "on-second")))
+        ):
+            placed.setdefault(source_id, set()).add(host)
+        return placed
+
+    with Session(engine) as session:
+        session.add(policy("first-vm", first_created))
+        session.flush()
+        apply_batch(session, tenant["id"], baseline_transform(
+            resolve_baseline_profile(session, tenant["id"], settings("first-vm")))(
+                ObservationBatch(source="galaxy_db", observed_at=DAY, jobs=batch.jobs[:1])))
+        assert hosts(session) == {"on-first": {"first-vm"}}
+
+        # The replacement VM's collector can run before enrollment saves its
+        # policy; it seeds the policy from now instead of claiming all time.
+        unsaved = resolve_baseline_profile(session, tenant["id"], settings("second-vm"))
+        assert unsaved.effective_from > second_created
+        apply_batch(session, tenant["id"], baseline_transform(unsaved)(batch))
+        assert hosts(session) == {"on-first": {"first-vm"}}
+        seeded = session.get(DeploymentPolicy, stable_id(str(tenant["id"]), "policy", "second-vm"))
+        assert seeded.assumptions["period"] == "installation"
+        seeded.effective_from = second_enrolled
+
+        # Work wrongly given to the new host by an all-time profile (as an
+        # earlier release did) is returned to the host it ran on.
+        apply_batch(session, tenant["id"], baseline_transform(
+            BaselineProfile(version="second-vm", resource_uid="second-vm", runners=("local",)))(
+                ObservationBatch(source="galaxy_db", observed_at=DAY, jobs=batch.jobs[:1])))
+        assert hosts(session) == {"on-first": {"first-vm", "second-vm"}}
+
+        assert extend_baseline_to_host_creation(
+            session, tenant["id"], settings("second-vm"),
+            [NormalizedServerObservation(
+                provider="gcp", resource_uid="second-vm", descriptor_source="test",
+                observed_at=DAY, created_at=second_created,
+            )],
+        )
+        assert hosts(session) == {"on-first": {"first-vm"}, "on-second": {"second-vm"}}
+
+        calculate_tenant(session, tenant["id"], reason="test")
+        qualities = {
+            source_id: quality.value for source_id, quality in session.execute(
+                select(Job.source_id, CostLine.quality)
+                .join(CostLine, CostLine.job_id == Job.id)
+                .where(Job.tenant_id == tenant["id"], CostLine.basis == "additional",
+                       Job.source_id.in_(("on-first", "on-second")))
+            )
+        }
+        assert qualities == {"on-first": "known_zero", "on-second": "known_zero"}
+        session.rollback()

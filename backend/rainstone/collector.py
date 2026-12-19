@@ -51,7 +51,7 @@ from rainstone.costing import calculate_tenant
 from rainstone.db import engine as application_engine
 from rainstone.discovery import HostMetadata
 from rainstone.doctor import record_report, run_checks
-from rainstone.enrollment import read_evidence, source_engine, verify_enrollment
+from rainstone.enrollment import read_evidence, seed_baseline, source_engine, verify_enrollment
 from rainstone.ingestion import (
     apply_batch,
     read_cursor,
@@ -173,6 +173,20 @@ def resolve_baseline_profile(
             DeploymentPolicy.tenant_id == tenant_id, DeploymentPolicy.version == profile.version
         )
     )
+    if saved is None and profile.effective_from is None and session.scalar(
+        select(DeploymentPolicy.id).where(DeploymentPolicy.tenant_id == tenant_id).limit(1)
+    ):
+        # A replacement host (a resumed deployment's new VM) whose collector
+        # runs before enrollment saves its policy. Earlier work ran on the
+        # previous host, so seed the policy from now as enrollment would; the
+        # move back to the VM's creation time then follows as usual.
+        seed_baseline(session, settings, tenant_id, {})
+        session.flush()
+        saved = session.scalar(
+            select(DeploymentPolicy).where(
+                DeploymentPolicy.tenant_id == tenant_id, DeploymentPolicy.version == profile.version
+            )
+        )
     if saved_policy_conflict(saved, settings):
         return None
     if saved is not None:
