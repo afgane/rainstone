@@ -450,12 +450,11 @@ automatically; submitting synthetic jobs is an opt-in development action.
   `us-central1` and `us-east4`, dated back a year from each publication
   ([`docs/gcp-pricing-publisher.md`](gcp-pricing-publisher.md)). Other machines,
   regions, and older work stay visibly unpriced rather than borrowing another
-  rate. The image bundles the catalog observed on 2026-09-30, which has only
-  on-demand `t2d`, `n2` and `g2` prices, so an installation that never reaches
-  the feed prices nothing else and falls behind price changes after that date. A
-  custom feed requires `catalog.trustedKeys`; the chart refuses to render a feed
-  URL without one, and a downloaded artifact always needs a verified signature
-  regardless of settings.
+  rate. The image bundles the catalog observed on 2026-12-18, so an
+  installation that never reaches the feed falls behind price changes after
+  that date. A custom feed requires `catalog.trustedKeys`; the chart refuses
+  to render a feed URL without one, and a downloaded artifact always needs a
+  verified signature regardless of settings.
 - A fresh packaged chart installation and a populated upgrade have been
   verified on a development deployment, including migration, enrollment,
   readiness, an initially inactive spend limit and preserved policy on

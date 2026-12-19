@@ -7,7 +7,7 @@ from rainstone.config import Settings
 from rainstone.models import CatalogVersion
 
 PILOT = Path("fixtures/price-catalog-pilot.json")
-BUNDLED = Path("catalog/gcp-2026-09-30.json")
+BUNDLED = Path("catalog/gcp-2026-12-18.json")
 
 
 def artifact(**overrides) -> bytes:
@@ -47,10 +47,11 @@ def test_the_bundled_catalog_is_the_signed_published_one() -> None:
     )
     assert catalog.signature_verified is True
     assert catalog.provenance["historical_effective_time_available"] is True
-    assert catalog.coverage["machine_families"] == ["t2d", "n2", "g2"]
+    assert catalog.coverage["machine_families"] == ["t2d", "n2", "g2", "a2", "n1"]
     assert all(rate["region"].startswith("us-") for rate in catalog.rates)
     assert all(rate["effective_from"] for rate in catalog.rates)
     assert {"g2-standard-4", "n2-standard-2", "t2d-standard-4"} <= {rate["machine_type"] for rate in catalog.rates}
+    assert {"on_demand", "spot", "flex_start"} == {rate["purchase_model"] for rate in catalog.rates}
 
 
 def test_duplicate_resolver_keys_are_rejected() -> None:
@@ -115,7 +116,7 @@ def test_a_fetched_catalog_links_its_own_published_version() -> None:
     assert published_url(fetched) == (
         "https://example.github.io/rainstone/gcp/versions/gcp-t2d-n2-20260923T004653Z.json"
     )
-    bundled = CatalogVersion(catalog_id="bundled", source="catalog/gcp-2026-09-30.json")
+    bundled = CatalogVersion(catalog_id="bundled", source="catalog/gcp-2026-12-18.json")
     assert published_url(bundled) is None
 
 

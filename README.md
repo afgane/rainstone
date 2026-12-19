@@ -119,7 +119,7 @@ changes: the `t2d`, `n2`, `g2`, `a2` and `n1` families (including the GPUs a
 G2 or A2 machine comes with, and NVIDIA T4 GPUs attached to N1), on-demand,
 Spot and flex-start, in `us-central1` and `us-east4`, each rate dated from
 its price history back to a year before publication. Installations download
-it from the feed; a copy observed on 2026-09-30 ships in the image for first
+it from the feed; a copy observed on 2026-12-18 ships in the image for first
 start and offline use. Work on a machine, region or date the catalog does not
 cover stays visibly unpriced rather than borrowing another rate. Disks,
 network, discounts, credits, and taxes are excluded.
